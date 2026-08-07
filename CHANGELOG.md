@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — v0.2 Phase 1 + Phase 1.1
+## Unreleased — v0.2 Phase 1 + Phase 1.1 + Phase 2
 
 ### Phase 1 — Experimental Hierarchy
 
@@ -24,6 +24,21 @@
 - Added scenarios G-J: synthesis with technical BET, repeated time points, repeated measures + technical replicates, ambiguous independence.
 - Updated reference docs: 01-experimental-unit.md (hierarchy model), 13-mof-profile.md (hierarchy rules), 14-safety-guardrails.md (hierarchy guardrails), SKILL.md (hierarchy CLI usage).
 - All 59 tests (17 v0.1 + 42 hierarchy) passing.
+
+### Phase 2 — Batch / Confounding Diagnostics
+
+- Added `scripts/scistat_skill/batch_check.py` — deterministic treatment × batch confounding diagnostics.
+- **Core design**: diagnosis only — identifies structural confounding; does NOT fit models, apply corrections, or estimate batch effects.
+- **Experimental-unit deduplication**: cross-tabs operate on experimental units, not technical measurements. 2 syntheses × 10 measurements = 2 units.
+- **Confounding classifications**: NO_APPARENT, PARTIAL (with specific issue codes), COMPLETE (blocking), SINGLE_BATCH_DESIGN.
+- **Identifiability diagnostics**: factor_nested_in_nuisance, nuisance_nested_in_factor, complete_aliasing, per-cell counts, coverage analysis, design aliasing details.
+- **Generic factor-vs-nuisance**: internal design supports arbitrary pairs (treatment × batch, temperature × reagent_lot, treatment × operator, treatment × instrument).
+- **Operator / instrument diagnostics**: automatic secondary diagnostics when operator/instrument columns are provided.
+- **Blocking policy**: COMPLETE_TREATMENT_BATCH_CONFOUNDING blocks inferential interpretation (CODE: blocking). PARTIAL and SINGLE_BATCH trigger strong warnings.
+- Added `batch-check` CLI subcommand with `--treatment`, `--batch`, `--synthesis`, `--experimental-unit`, `--operator`, `--instrument`, `--factor`, `--nuisance`, `--factor-label`, `--nuisance-label`.
+- Added 45 batch-check tests: B1-B10 (balanced, complete, partial, single-batch, dedup, single-treatment, operator, instrument, row-order, invariant), M1-M4 (MOF scenarios), cross-tab structure, coverage, balance, edge cases, CLI integration, hierarchy integration.
+- Updated reference docs: 01-experimental-unit.md (batch/confounding section), 13-mof-profile.md (MOF diagnostic scenarios), 14-safety-guardrails.md (batch guardrails #16-#20), SKILL.md (Step 2b + CLI examples + completion checks).
+- All 104 tests (17 v0.1 + 42 hierarchy + 45 batch-check) passing.
 
 ## 0.1.0 — Initial usable release
 

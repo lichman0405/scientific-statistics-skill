@@ -112,6 +112,46 @@ Two synthesis batches, each measured 3 times by BET:
 6. Was treatment assignment/randomization performed at batch, aliquot, or measurement level?
 7. Do observations vary across time or cycle within the same experimental unit?
 
+## v0.2 Batch / Confounding Diagnostics
+
+The batch-check module (`scistat_skill.batch_check`) diagnoses structural confounding
+between a factor of interest (treatment) and nuisance variables (batch, operator,
+instrument, reagent lot).
+
+### Key principle
+
+**Batch diagnostics operate on experimental units, not technical measurements.**
+Two syntheses × 10 technical measurements = 2 experimental units in the
+cross-tabulation, not 20 observations.
+
+### Confounding classifications
+
+| Classification | Meaning | Severity |
+|---|---|---|
+| `NO_APPARENT_TREATMENT_BATCH_CONFOUNDING` | Factor levels distributed across multiple nuisance levels | None |
+| `PARTIAL_TREATMENT_BATCH_CONFOUNDING` | Some empty cells or single-batch factor levels | Warning to Critical |
+| `COMPLETE_TREATMENT_BATCH_CONFOUNDING` | Factor and nuisance perfectly aliased | **Blocking** |
+| `SINGLE_BATCH_DESIGN` | All experimental units in one nuisance level | Warning |
+
+### Blocking policy
+
+- **Blocking**: `COMPLETE_TREATMENT_BATCH_CONFOUNDING`, treatment effect not identifiable
+- **Strong warning**: `PARTIAL_TREATMENT_BATCH_CONFOUNDING`, treatment in single batch, severe imbalance, single-batch design
+
+### Hard rule
+
+> Batch correction cannot rescue a completely confounded experimental design.
+
+Statistical models cannot create information that is absent from the design.
+If treatment and batch are perfectly aliased, no amount of post-hoc modeling
+can separate them.
+
+### Generic factor-vs-nuisance
+
+The internal design supports arbitrary `factor × nuisance_variable` pairs
+(treatment × batch, temperature × reagent_lot, treatment × operator,
+treatment × instrument) without hardcoding treatment/batch semantics.
+
 ## Stop conditions
 
 Do not inferentially analyze when:

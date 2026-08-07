@@ -17,3 +17,8 @@ Treat these as release-blocking mistakes.
 13. Treating observation count as independent sample size when hierarchy module reports `experimental_unit_count != total_observations`.
 14. Ignoring `observation_role` — treating `technical_replicate`, `repeated_measure`, or `sub_observation` rows as independent.
 15. Accepting `independence_status = "assumed"` without confirming with experimental design when `needs_experimental_unit_confirmation: true`.
+16. Claiming treatment effect when `COMPLETE_TREATMENT_BATCH_CONFOUNDING` is reported — treatment and batch are perfectly aliased, and no amount of statistical correction can rescue this.
+17. Treating `SINGLE_BATCH_DESIGN` as equivalent to complete confounding — they are distinct failure modes with different implications.
+18. Using observation-level data (including technical replicates) to build treatment × batch cross-tabulations instead of experimental-unit-level data.
+19. Automatically applying batch correction (ComBat, normalization, residualisation) without first confirming the design supports separating treatment from batch.
+20. Interpreting `NO_APPARENT_TREATMENT_BATCH_CONFOUNDING` as proof of no batch effect — it only means the current design does not show obvious structural confounding.

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 
+from .batch_check import check_batch_confounding
 from .compare import compare_multiple, compare_two_independent, compare_two_paired
 from .correlation import correlate
 from .descriptive import summarize
@@ -67,6 +68,19 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--y", required=True)
     sp.add_argument("--output", required=True)
 
+    sp = sub.add_parser("batch-check")
+    add_input(sp)
+    sp.add_argument("--treatment", default=None, dest="treatment_column")
+    sp.add_argument("--batch", default=None, dest="batch_column")
+    sp.add_argument("--synthesis", default=None, dest="synthesis_column")
+    sp.add_argument("--experimental-unit", default=None, dest="experimental_unit_column")
+    sp.add_argument("--operator", default=None, dest="operator_column")
+    sp.add_argument("--instrument", default=None, dest="instrument_column")
+    sp.add_argument("--factor", default=None, dest="factor_col")
+    sp.add_argument("--nuisance", default=None, dest="nuisance_col")
+    sp.add_argument("--factor-label", default=None)
+    sp.add_argument("--nuisance-label", default=None)
+
     sp = sub.add_parser("hierarchy")
     add_input(sp)
     sp.add_argument("--id-column")
@@ -117,11 +131,34 @@ def _handle_hierarchy(args) -> dict:
     )
 
 
+def _handle_batch_check(args) -> dict:
+    """Run batch / confounding diagnostics on tabular data."""
+    df = load_table(args.file, getattr(args, "sheet", None))
+    return check_batch_confounding(
+        df,
+        treatment_column=args.treatment_column,
+        batch_column=args.batch_column,
+        synthesis_column=args.synthesis_column,
+        experimental_unit_column=args.experimental_unit_column,
+        operator_column=args.operator_column,
+        instrument_column=args.instrument_column,
+        factor=args.factor_label,
+        factor_column=args.factor_col,
+        nuisance=args.nuisance_label,
+        nuisance_column=args.nuisance_col,
+    )
+
+
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
 
     if args.command == "hierarchy":
         payload = _handle_hierarchy(args)
+        print(emit_json(payload, getattr(args, "output", None)))
+        return 0
+
+    if args.command == "batch-check":
+        payload = _handle_batch_check(args)
         print(emit_json(payload, getattr(args, "output", None)))
         return 0
 

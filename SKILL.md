@@ -113,6 +113,39 @@ If unclear, ask questions such as:
 
 Do not proceed with inferential statistics until the answer is sufficiently clear.
 
+### Step 2b — Diagnose batch / treatment confounding (v0.2)
+
+After resolving the experimental unit, check whether the treatment effect
+can be distinguished from batch effects:
+
+```bash
+python scripts/scistat.py batch-check data.csv \
+  --treatment treatment --batch batch_id --synthesis synthesis_id
+```
+
+This produces:
+- `confounding_classification`: NO_APPARENT, PARTIAL, COMPLETE, or SINGLE_BATCH
+- `identifiability.treatment_effect_identifiable`: whether the design supports separating treatment from batch
+- `cross_tab`: treatment × batch experimental-unit counts
+- `empty_cells`: factor-nuisance combinations with zero experimental units
+- `balance_summary`: per-cell experimental unit counts and imbalance ratio
+- `issues` with severity levels (blocking, critical, warning)
+
+Also supports operator and instrument diagnostics:
+```bash
+python scripts/scistat.py batch-check data.csv \
+  --treatment treatment --synthesis synthesis_id \
+  --operator operator --instrument instrument
+```
+
+**Hard rule**: `COMPLETE_TREATMENT_BATCH_CONFOUNDING` blocks inferential
+claims about treatment effects. Batch correction cannot rescue a completely
+confounded design.
+
+**Key principle**: Batch diagnostics operate on experimental units, not
+technical measurements. 2 syntheses × 10 measurements = 2 units in the
+cross-tab.
+
 ### Step 3 — State the scientific question
 
 Map the request to one of the v0.1 question types:
@@ -150,6 +183,11 @@ Examples:
 # Hierarchy validation (v0.2)
 python scripts/scistat.py hierarchy data.csv --output hierarchy.json
 python scripts/scistat.py hierarchy data.csv --synthesis-column synth_id --time-column day --cycle-column adsorption_cycle
+
+# Batch / treatment confounding diagnostics (v0.2)
+python scripts/scistat.py batch-check data.csv --treatment treatment --batch batch_id --synthesis synthesis_id
+python scripts/scistat.py batch-check data.csv --treatment treatment --synthesis synthesis_id --operator operator --instrument instrument
+python scripts/scistat.py batch-check data.csv --factor temperature --nuisance reagent_lot
 
 # Descriptive statistics
 python scripts/scistat.py describe data.xlsx --columns BET yield --group treatment
@@ -233,6 +271,9 @@ Before finalizing any analysis, verify:
 
 - [ ] experimental unit is explicit;
 - [ ] technical and independent replicates are not conflated;
+- [ ] treatment × batch confounding has been diagnosed (v0.2);
+- [ ] COMPLETE_TREATMENT_BATCH_CONFOUNDING blocks treatment-effect claims;
+- [ ] single-batch design is not misreported as complete confounding;
 - [ ] missing/failed/outlier handling is disclosed;
 - [ ] selected method matches the scientific estimand;
 - [ ] multiplicity is handled when relevant;

@@ -124,3 +124,54 @@ Structural detection (unique synthesis IDs) defaults to `"assumed"`. The
 - multiple responses need joint optimization;
 - raw PXRD/BET/SEM data need domain-specific processing;
 - the user asks what experiment to run next.
+
+## v0.2 Batch / Confounding Diagnostics (Phase 2)
+
+### Core diagnostics
+
+The batch-check module identifies treatment-batch confounding in MOF
+experimental designs:
+
+```bash
+scistat batch-check data.csv --treatment treatment --batch batch_id --synthesis synthesis_id
+```
+
+### MOF-specific scenarios
+
+#### M1 — Synthesis day confounding
+
+Day 1: all Control. Day 2: all Treatment.
+
+→ **COMPLETE_TREATMENT_BATCH_CONFOUNDING** (blocking).
+Cannot attribute differences to treatment vs. synthesis day.
+
+#### M2 — Reagent lot confounding
+
+Ligand lot A: all Low temperature. Lot B: all High temperature.
+
+→ Temperature confounded with reagent lot. Cannot separate.
+
+#### M3 — Instrument confounding
+
+Control BET all on Instrument A. Treatment BET all on Instrument B.
+
+→ Instrument confounded with treatment. BET difference cannot be
+interpreted as synthesis condition effect.
+
+#### M4 — Balanced batches
+
+Each synthesis day/batch contains multiple treatments.
+
+→ Lower risk than M1-M3 but does not guarantee absence of bias.
+
+### Experimental-unit deduplication
+
+Batch diagnostics operate on synthesis batches (experimental units),
+not technical measurements. A synthesis batch with 10 BET measurements
+counts as 1 unit in every cross-tabulation.
+
+### Blocking rule for MOF
+
+`COMPLETE_TREATMENT_BATCH_CONFOUNDING` blocks any claim that
+differences are due to the treatment variable. The agent must not
+attribute batch differences to treatment without structural separation.
