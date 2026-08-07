@@ -175,3 +175,59 @@ counts as 1 unit in every cross-tabulation.
 `COMPLETE_TREATMENT_BATCH_CONFOUNDING` blocks any claim that
 differences are due to the treatment variable. The agent must not
 attribute batch differences to treatment without structural separation.
+
+## v0.2 Linear Mixed-Effects Models (Phase 3)
+
+### MOF mixed-model scenarios
+
+#### M-LMM1 — BET across synthesis batches (random intercept)
+
+10 synthesis batches (5 mod A, 5 mod B), each measured 5 times by BET.
+Random intercept per batch accounts for batch-to-batch variability.
+
+```bash
+scistat mixed data.csv --response BET --fixed-effects treatment \
+  --random-effects 1 --synthesis synthesis_id
+```
+
+#### M-LMM2 — Independence not confirmed
+
+Hierarchy module reports `needs_confirmation` for synthesis batches.
+Mixed-model fitting is **blocked** — independence must be verified first.
+
+#### M-LMM3 — Temperature random slope
+
+BET response varies with synthesis temperature, but different batches
+have different temperature-response slopes (random slope).
+
+```bash
+scistat mixed data.csv --response BET \
+  --fixed-effects treatment temperature \
+  --random-effects 1 temperature --random-slope temperature
+```
+
+#### M-LMM4 — Nested model comparison
+
+Full model: `BET ~ treatment + temperature`
+Reduced model: `BET ~ treatment`
+Compare via ML likelihood-ratio test.
+
+```bash
+scistat mixed data.csv --response BET \
+  --fixed-effects treatment temperature --random-effects 1 \
+  --compare --reduced-fixed-effects treatment
+```
+
+#### M-LMM5 — Failed syntheses
+
+3 of 10 batches failed synthesis. These are excluded from fitting
+and reported explicitly via `excluded_synthesis_ids`, never silently
+dropped.
+
+### MOF mixed-model guardrails
+
+- Failed syntheses must be tracked in `excluded_synthesis_ids`
+- Singular fit → simplify random effects before interpretation
+- Fewer than 5 batches → unstable variance estimates (warning)
+- `independence_status = "needs_confirmation"` → blocked
+- Never interpret BLUPs as "true batch effects" without shrinkage caveat

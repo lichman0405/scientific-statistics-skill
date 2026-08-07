@@ -1,6 +1,26 @@
 # Changelog
 
-## Unreleased — v0.2 Phase 1 + Phase 1.1 + Phase 2
+## Unreleased — v0.2 Phase 1 + Phase 1.1 + Phase 2 + Phase 2.1 + Phase 3
+
+### Phase 3 — Linear Mixed-Effects Models
+
+- Added `scripts/scistat_skill/mixed.py` — deterministic linear mixed-effects fitting via statsmodels MixedLM.
+- **Pre-fit validation gates**: response numeric check, grouping factor check (min 2 levels, singleton groups), fixed-effect constant/collinearity check, independence status gating (needs_confirmation → blocked), random-slope within-group variation check.
+- **Independence policy**: `confirmed` / `assumed` → fits normally; `needs_confirmation` → blocks with error.
+- **ML/REML policy**: REML for final estimates (default); ML for nested fixed-effect comparison. Hard rule: REML likelihoods not comparable across different fixed-effect specifications.
+- **Optimizer provenance**: lbfgs → bfgs → cg fallback chain with full tracking in fit_meta (optimizer_used, chain_attempted, fallback_occurred).
+- **Convergence diagnostics**: CONVERGED / DID_NOT_CONVERGE / SINGULAR_FIT status; eigenvalue-based singularity detection (min eigenvalue < 1e-8); boundary fit detection (min eigenvalue < 1e-4).
+- **Complete output contracts**: fixed effects (estimate, SE, t-value, p-value), random effects (variance components, BLUPs, cov_re, scale), fit summary (log-likelihood, AIC, BIC, n_obs, n_groups), convergence (status, singularity/boundary flags).
+- **Nested model comparison**: `compare_nested_fixed_effect_models()` with ML fitting, LRT statistic, df, p-value. Validates proper nesting before comparison.
+- **Failed experiment tracking**: `excluded_synthesis_ids` parameter with explicit reporting (EXCLUDED_FAILED_SYNTHESES issue). No silent deletion.
+- **Observation-level data only**: Works with observation-level tables from `build_model_observation_table()`. Never uses diagnostic deduplicated tables.
+- **Scope exclusion**: GLMM, repeated-measures ANOVA, ICC, Bland-Altman, DOE, Bayesian optimization, crossed random effects are explicitly not implemented.
+- Added `mixed` CLI subcommand with `--validate-only`, `--compare`, `--no-reml`, `--random-slope`, `--independence-status`, `--synthesis` options.
+- Added 44 mixed-effects tests covering MOF scenarios M-LMM1-5, parameter recovery (random intercept 3× + random slope), failure modes L1-L10, ML/REML tests R1-R4, optimizer/convergence diagnostics, collinearity detection, nested model comparison, CLI integration, boundary cases.
+- Updated reference docs: SKILL.md (Step 9 + completion checks), CHANGELOG.md (this entry), 14-safety-guardrails.md (guardrails #24-#30).
+- All 163 tests (17 v0.1 + 42 hierarchy + 60 batch-check + 44 mixed) passing.
+
+## Unreleased — v0.2 Phase 1 + Phase 1.1 + Phase 2 + Phase 2.1
 
 ### Phase 1 — Experimental Hierarchy
 

@@ -51,6 +51,12 @@ Explicitly outside v0.1:
 - SPC/Gage R&R;
 - automated causal inference.
 
+### v0.2 additions
+
+- **Phase 1**: experimental hierarchy validation (hierarchy module)
+- **Phase 2**: batch/treatment confounding diagnostics (batch-check)
+- **Phase 3**: linear mixed-effects models (random intercept, random slope, nested fixed-effect comparison via LRT)
+
 When a requested analysis is outside scope, explain the limitation and route to the roadmap rather than improvising an unvalidated method.
 
 ## Workflow
@@ -264,6 +270,64 @@ Every inferential report should state:
 9. practical/scientific interpretation;
 10. limitations and next statistical step.
 
+### Step 9 — Fit linear mixed-effects models (v0.2 Phase 3)
+
+When data has a hierarchical/nested structure (multiple observations per
+experimental unit), fit a linear mixed-effects model to account for
+within-unit correlation:
+
+```bash
+# Validate specification without fitting
+python scripts/scistat.py mixed data.csv --response BET \
+  --fixed-effects treatment --random-effects 1 \
+  --validate-only
+
+# Fit random-intercept model (REML)
+python scripts/scistat.py mixed data.csv --response BET \
+  --fixed-effects treatment --random-effects 1 \
+  --synthesis synthesis_id
+
+# Fit random-slope model
+python scripts/scistat.py mixed data.csv --response BET \
+  --fixed-effects treatment temperature --random-effects 1 temperature \
+  --random-slope temperature
+
+# Compare nested fixed-effect models (ML)
+python scripts/scistat.py mixed data.csv --response BET \
+  --fixed-effects treatment temperature --random-effects 1 \
+  --compare --reduced-fixed-effects treatment
+
+# Use ML instead of REML
+python scripts/scistat.py mixed data.csv --response BET \
+  --fixed-effects treatment --random-effects 1 --no-reml
+```
+
+This produces:
+- `validation`: pre-fit gates (response, grouping, fixed effects, independence)
+- `fit_meta`: optimizer used, REML/ML, fallback sequence
+- `fixed_effects`: estimates, SE, t-values, p-values for each fixed effect
+- `random_effects`: variance components, BLUPs, covariance matrix
+- `fit_summary`: log-likelihood, AIC, BIC, n obs, n groups
+- `convergence`: converged/singular/boundary diagnostics
+- `issues`: warnings and errors
+
+**Hard rules for mixed models**:
+
+1. `independence_status = "needs_confirmation"` blocks fitting. Independence
+   must be confirmed or assumed before a mixed model is fit.
+2. Model comparison uses ML, not REML — REML likelihoods are not comparable
+   across models with different fixed effects.
+3. Failed experiments must be explicitly listed via `excluded_synthesis_ids`,
+   never silently dropped.
+4. Random-effect variance estimates must be positive; zero or near-zero
+   variance components indicate over-parameterisation.
+5. Singular-fit warnings require model simplification (e.g., removing
+   random-slope terms).
+
+**Explicitly outside Phase 3**: GLMM, repeated-measures ANOVA, ICC,
+Bland-Altman, DOE, Bayesian optimization, multiple crossed random effects,
+and compound-symmetry / autoregressive covariance structures.
+
 ## MOF/materials profile
 
 Read [references/13-mof-profile.md](references/13-mof-profile.md) whenever the experiment involves MOFs, porous materials, synthesis optimization, BET, PXRD, adsorption, SEM morphology, yield, stability, or related characterization.
@@ -293,7 +357,11 @@ Before finalizing any analysis, verify:
 - [ ] uncertainty is reported when implemented;
 - [ ] plots expose raw data where appropriate;
 - [ ] interpretation does not claim causality from correlation;
-- [ ] unsupported v0.1 methods were not improvised.
+- [ ] unsupported v0.1 methods were not improvised;
+- [ ] (v0.2) mixed-model pre-fit validation passes before fitting;
+- [ ] (v0.2) independence confirmed before mixed-model fitting;
+- [ ] (v0.2) failed experiments tracked, not silently deleted;
+- [ ] (v0.2) singular-fit / boundary-fit warnings reviewed.
 
 ## Development and extension
 

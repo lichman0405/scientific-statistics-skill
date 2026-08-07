@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import argparse
 
-from .batch_check import check_batch_confounding
+from .batch_check import check_batch_confounding, build_model_observation_table
 from .compare import compare_multiple, compare_two_independent, compare_two_paired
 from .correlation import correlate
 from .descriptive import summarize
 from .hierarchy import from_dataframe as hierarchy_from_dataframe
 from .hierarchy import validate as hierarchy_validate
 from .io import load_table
+from .mixed import compare_nested_fixed_effect_models, fit_mixed_model, validate_mixed_model_spec
 from .plots import group_plot, scatter_plot
 from .qc import inspect_dataframe
 from .regression import ols_regression
@@ -82,6 +83,21 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--nuisance-label", default=None)
     sp.add_argument("--independence-status", default=None, dest="independence_status")
 
+    sp = sub.add_parser("mixed")
+    add_input(sp)
+    sp.add_argument("--response", required=True, help="Numeric response column")
+    sp.add_argument("--fixed-effects", nargs="+", required=True, help="Fixed-effect column names")
+    sp.add_argument("--random-effects", nargs="+", required=True, help="Random-effect terms (e.g. 1 for random intercept, 1 temperature for random slope)")
+    sp.add_argument("--grouping", default="experimental_unit_id", help="Grouping column (default: experimental_unit_id)")
+    sp.add_argument("--no-reml", action="store_true", dest="no_reml", help="Use ML instead of REML")
+    sp.add_argument("--formula", default=None, help="Full R-style formula (overrides --fixed-effects)")
+    sp.add_argument("--independence-status", default="assumed", dest="independence_status", choices=["confirmed", "assumed", "needs_confirmation"])
+    sp.add_argument("--random-slope", default=None, dest="random_slope", help="Single random-slope column")
+    sp.add_argument("--synthesis", default=None, dest="synthesis_column", help="Experimental unit column for build_model_observation_table")
+    sp.add_argument("--validate-only", action="store_true", dest="validate_only", help="Only validate, do not fit")
+    sp.add_argument("--compare", action="store_true", help="Compare nested models (requires --reduced-fixed-effects)")
+    sp.add_argument("--reduced-fixed-effects", nargs="*", default=None, dest="reduced_fixed_effects", help="Reduced fixed effects for nested comparison")
+
     sp = sub.add_parser("hierarchy")
     add_input(sp)
     sp.add_argument("--id-column")
@@ -151,6 +167,56 @@ def _handle_batch_check(args) -> dict:
     )
 
 
+def _handle_mixed(args) -> dict:
+    """Fit or validate a linear mixed-effects model."""
+    df = load_table(args.file, getattr(args, "sheet", None))
+
+    # Build model observation table if synthesis column provided
+    if args.synthesis_column:
+        df = build_model_observation_table(
+            df, synthesis_column=args.synthesis_column,
+        )
+
+    if args.validate_only:
+        return validate_mixed_model_spec(
+            df,
+            response=args.response,
+            fixed_effects=args.fixed_effects,
+            random_effects=args.random_effects,
+            grouping=args.grouping,
+            independence_status=args.independence_status,
+            random_slope=args.random_slope,
+        )
+
+    if args.compare:
+        if args.reduced_fixed_effects is None:
+            return {
+                "error": "--compare requires --reduced-fixed-effects",
+                "hint": "Specify the reduced model's fixed effects for nested comparison.",
+            }
+        return compare_nested_fixed_effect_models(
+            df,
+            response=args.response,
+            fixed_effects_full=args.fixed_effects,
+            fixed_effects_reduced=args.reduced_fixed_effects,
+            random_effects=args.random_effects,
+            grouping=args.grouping,
+            independence_status=args.independence_status,
+        )
+
+    return fit_mixed_model(
+        df,
+        response=args.response,
+        fixed_effects=args.fixed_effects,
+        random_effects=args.random_effects,
+        grouping=args.grouping,
+        reml=not args.no_reml,
+        formula=args.formula,
+        independence_status=args.independence_status,
+        random_slope=args.random_slope,
+    )
+
+
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
 
@@ -161,6 +227,11 @@ def main(argv=None) -> int:
 
     if args.command == "batch-check":
         payload = _handle_batch_check(args)
+        print(emit_json(payload, getattr(args, "output", None)))
+        return 0
+
+    if args.command == "mixed":
+        payload = _handle_mixed(args)
         print(emit_json(payload, getattr(args, "output", None)))
         return 0
 

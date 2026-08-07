@@ -25,3 +25,10 @@ Treat these as release-blocking mistakes.
 21. Silently deduplicating technical replicates and using the result as a mixed-model fitting dataset — diagnostic deduplication and model observation tables serve different purposes.
 22. Taking the first/last/mode value when factor or nuisance varies within an experimental unit — this is a data integrity error that requires blocking, not silent resolution.
 23. Treating `experimental_unit_count` as the effective sample size for fixed effects in mixed models — mixed-effects precision depends on the full observation structure and covariance model, not just the cluster count.
+24. Fitting a mixed-effects model when `independence_status = "needs_confirmation"` — independence must be confirmed or explicitly assumed before random-effect estimation is meaningful.
+25. Using REML log-likelihoods for fixed-effect model comparison — REML transforms the data to remove fixed effects; only ML likelihoods are comparable across different fixed-effect specifications.
+26. Silently dropping failed experiments and fitting a mixed-effects model on the remainder — failed syntheses must be tracked and reported via `excluded_synthesis_ids`.
+27. Ignoring singular-fit warnings — a singular random-effects covariance matrix means the model is over-parameterised; simplify the random-effects structure before interpreting results.
+28. Reporting p-values from a model that did not converge — always check `convergence.status` before interpreting fixed-effect estimates.
+29. Defaulting to a mixed model without checking whether the design supports random-effect estimation — fewer than 5 groups produce unstable variance estimates; fewer than 2 groups cannot estimate random effects at all.
+30. Interpreting random-effects BLUPs as "true" group effects without acknowledging shrinkage — BLUPs are shrunken toward the population mean; their variance understates between-group differences.

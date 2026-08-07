@@ -195,6 +195,53 @@ assessment, and design coverage analysis. It must NOT be equated to
 "effective sample size for fixed effects" in mixed models — that depends
 on the full observation structure and covariance model.
 
+## v0.2 Phase 3 — Linear Mixed-Effects Models
+
+When experimental units contain multiple observations (technical replicates,
+repeated measures), a linear mixed-effects model accounts for within-unit
+correlation by including a per-unit random intercept (and optionally,
+random slopes).
+
+### When to use a mixed model
+
+- Multiple observations share the same `experimental_unit_id`
+- Observations within a unit are correlated (e.g., repeated BET on the same batch)
+- The goal is to estimate fixed-effect differences while partitioning
+  within-unit and between-unit variance
+
+### When NOT to use a mixed model
+
+- Fewer than 5 groups → variance estimates unstable (consider fixed effects)
+- Fewer than 2 groups → cannot estimate random effects at all
+- Independence not confirmed → blocks fitting
+- Treatment perfectly confounded with batch → no model can rescue this design
+
+### Key concepts
+
+- **Random intercept**: each experimental unit has its own baseline
+- **Random slope**: each experimental unit has its own slope for a predictor
+- **BLUP**: best linear unbiased predictor — group-level effects shrunken
+  toward the population mean
+- **REML vs ML**: REML for final estimates; ML for model comparison
+- **Singular fit**: random-effects covariance matrix is near-singular →
+  over-parameterisation warning
+
+### Input data
+
+Mixed models use observation-level data from `build_model_observation_table()`,
+never diagnostic deduplicated tables. Every technical replicate, repeated
+measure, and observation row is preserved with its experimental-unit grouping.
+
+### Output contract
+
+See `scripts/scistat_skill/mixed.py` for the complete output contract:
+- `validation`: pre-fit gate results
+- `fit_meta`: optimizer provenance, REML/ML
+- `fixed_effects`: estimates, SE, t-values, p-values
+- `random_effects`: variance components, BLUPs
+- `fit_summary`: log-likelihood, AIC, BIC
+- `convergence`: convergence status, singularity, boundary diagnostics
+
 ## Stop conditions
 
 Do not inferentially analyze when:
@@ -204,4 +251,7 @@ Do not inferentially analyze when:
 - repeated measures are being proposed as independent observations;
 - SEM particles/PXRD points/isotherm pressure points are being counted as independent synthesis samples;
 - the hierarchy module reports `needs_experimental_unit_confirmation: true` and independence has not been verified;
-- `observation_role` is `unknown` for observations that would be used in inference.
+- `observation_role` is `unknown` for observations that would be used in inference;
+- (v0.2) a mixed model reports a singular fit and the random-effects structure has not been simplified;
+- (v0.2) `independence_status` is `needs_confirmation` and a mixed model is requested;
+- (v0.2) the model did not converge even after optimizer fallback.
