@@ -317,7 +317,7 @@ This produces:
 - `fixed_effects`: estimates, SE, z-statistics (asymptotic normal, not t), p-values, confidence intervals (ci_lower/ci_upper), categorical reference provenance for each term
 - `random_effects`: variance components, BLUPs, covariance matrix
 - `fit_summary`: log-likelihood, AIC/BIC (null under REML with status "not_applicable_under_reml"), n obs, n groups
-- `convergence`: converged/singular/boundary diagnostics (scale-aware: eigenvalue ratios, condition numbers, three distinct boundary types)
+- `convergence`: converged/singular/boundary diagnostics (unit-invariant: correlation matrix eigenvalues for structural singularity, standardized variance contributions q_j = SD(b_j) × scale(Z_j) / SD(residual) for boundary variance, |ρ| from correlation matrix for boundary correlation; raw covariance eigenvalues saved as descriptive-only metadata)
 - `issues`: warnings and errors
 
 **Hard rules for mixed models**:
@@ -333,8 +333,12 @@ This produces:
    variance components indicate over-parameterisation.
 5. Singular-fit warnings require model simplification (e.g., removing
    random-slope terms). Three distinct boundary diagnostics are reported:
-   near-zero variance component, near-perfect random-effect correlation, and
-   singular covariance structure.
+   near-zero variance component (standardized contribution q_j below threshold),
+   near-perfect random-effect correlation (|ρ| > 0.999 from correlation matrix),
+   and singular covariance structure (correlation matrix eigenvalue ratio below
+   threshold). All three use unit-invariant measures — correlation matrix
+   eigenvalues, standardized contributions, and |ρ| — not raw covariance
+   eigenvalues.
 6. Design matrix rank is checked on the actual expanded design matrix (after
    categorical encoding and intercept construction) via SVD with relative
    tolerance. Rank-deficient designs block fitting. Pairwise correlation is

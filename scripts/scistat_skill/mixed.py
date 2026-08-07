@@ -98,47 +98,87 @@ up to the machine-epsilon base.  We make it explicit so Agent
 reports can reference it.
 """
 
-# --- Scale-aware random-effect singularity tolerances ---
+# ===================================================================
+# Unit-invariant random-effect tolerances (Phase 3.2)
+# ===================================================================
+#
+# The core mathematical insight: raw covariance eigenvalues and condition
+# numbers are NOT invariant under predictor-unit changes.  If
+# ``time_hour = 24 * time_day``, the random-slope covariance transforms as
+# ``G' = D G D`` where ``D = diag(1, 1/24)``.  This generally changes raw
+# eigenvalues and condition numbers — but it does NOT change the underlying
+# statistical structure.  Unit-invariant diagnostics must operate on
+# **standardised** quantities:
+#
+#   - Correlation matrix ``R = diag(G)^{-1/2} G diag(G)^{-1/2}``
+#   - Standardised variance contribution ``q_j = SD(re_j) × scale(Z_j) / SD(resid)``
+#
+# These are invariant under both response rescaling and predictor-unit
+# rescaling.
 
-# Minimum-to-maximum eigenvalue ratio below which the RE covariance
-# is considered **singular** (rank-deficient).
-_RE_SINGULAR_EIG_RATIO: float = 1e-8
-"""Relative eigenvalue threshold for singularity.
+# --- Correlation-matrix-based structural singularity ---
 
-If ``min_eigenvalue / max_eigenvalue < _RE_SINGULAR_EIG_RATIO``,
-the random-effects covariance matrix is classified as singular.
+# Minimum-to-maximum eigenvalue ratio of the **correlation matrix** ``R``
+# below which the random-effects structure is considered singular.
+_RE_CORRELATION_SINGULAR_RATIO: float = 1e-3
+"""Eigenvalue ratio threshold for correlation-matrix singularity.
 
-This is **unit-invariant**: multiplying the response by a constant
-scales all eigenvalues by the same square factor, leaving the ratio
-unchanged.
+If ``min(eig(R)) / max(eig(R)) < _RE_CORRELATION_SINGULAR_RATIO``,
+the random-effect **correlation structure** is effectively rank-deficient.
+
+This is unit-invariant: ``R`` is unchanged by diagonal rescaling of
+``G``, so predictor-unit changes never change this classification.
+
+For a 2×2 correlation matrix [[1, r], [r, 1]]:
+  eig_ratio = (1 - |r|) / (1 + |r|)
+  |r| = 0.999  →  eig_ratio ≈ 5e-4  → singular
+  |r| = 0.998  →  eig_ratio ≈ 1e-3  → singular
+  |r| = 0.997  →  eig_ratio ≈ 1.5e-3 → not singular
 """
 
-# Condition number (max/min eigenvalue ratio) above which the RE
-# covariance structure is flagged as ill-conditioned (near-singular).
-_RE_NEAR_SINGULAR_CONDITION: float = 1e6
-"""Condition-number threshold for near-singular warning.
+# --- Near-zero standardised variance contribution ---
 
-If ``max_eigenvalue / min_eigenvalue > _RE_NEAR_SINGULAR_CONDITION``,
-the random-effects covariance is ill-conditioned.
+# Standardised random-effect contribution below which the component
+# is flagged as near the boundary.
+_RE_STANDARDIZED_VARIANCE_BOUNDARY: float = 0.01
+"""Threshold for near-zero standardised variance contribution.
+
+For random intercept:
+  q_int = SD(random_intercept) / SD(residual)
+If q_int < _RE_STANDARDIZED_VARIANCE_BOUNDARY, flagged.
+
+For numeric random slope j:
+  q_j = SD(re_j) × scale(Z_j) / SD(residual)
+where ``scale(Z_j)`` is the centred RMS of random-design column j.
+
+This is unit-invariant:
+- Under Z_j' = c × Z_j: SD(re_j') = SD(re_j) / |c|, scale(Z_j') = |c| × scale(Z_j)
+  → q_j unchanged.
+- Under y' = a × y: numerator and denominator both scale by |a| → q_j unchanged.
 """
 
-# Random-effect variance near-zero threshold (relative to residual scale).
-# diagonal_element / scale < threshold → boundary variance component.
-_RE_VARIANCE_BOUNDARY_RATIO: float = 1e-4
-"""Ratio of RE variance diagonal to residual scale for boundary detection.
+# --- Near-perfect random-effect correlation ---
 
-If any diagonal element of cov_re is less than
-``_RE_VARIANCE_BOUNDARY_RATIO * scale``, the corresponding variance
-component is flagged as near the boundary.
-"""
-
-# Random-effect correlation near-perfect threshold.
 _RE_CORRELATION_BOUNDARY_THRESHOLD: float = 0.999
 """Absolute correlation threshold for near-perfect correlation boundary.
 
-If any off-diagonal element of the RE correlation matrix has
-|correlation| > threshold, the correlation is flagged as near-boundary.
+Measured on the **correlation matrix** ``R`` (already unit-invariant).
+If |rho| > threshold for any pair, the correlation is flagged as near-boundary.
 """
+
+# ===================================================================
+# Descriptive-only raw-covariance metrics (NOT used for classification)
+# ===================================================================
+# These are preserved in singularity_details for debugging but explicitly
+# marked ``descriptive_only_unit_dependent: true``.  They change under
+# predictor-unit rescaling and are NOT used for singularity/boundary
+# classification decisions.
+
+# Raw covariance eigenvalue ratio — descriptive only, NOT invariant.
+_RE_RAW_COV_SINGULAR_RATIO: float = 1e-8
+
+# Raw covariance condition number — descriptive only, NOT invariant.
+_RE_RAW_COV_NEAR_SINGULAR_CONDITION: float = 1e6
 
 # ===================================================================
 # Optimizer chain
@@ -1236,20 +1276,64 @@ def _fit_with_fallback(
 
 
 # ===================================================================
-# Scale-aware convergence and singularity diagnostics
+# Unit-invariant random-effects diagnostics (Phase 3.2)
 # ===================================================================
+
+
+def _compute_random_design_scales(result: Any) -> list[float]:
+    """Compute ``scale(Z_j)`` = centred RMS for each random-design column.
+
+    For random-intercept models the intercept column is all 1, so
+    scale(Z_int) = 1 (RMS of a constant).
+
+    For numeric random slopes, the centred RMS is
+    ``sqrt(mean((z - mean(z))^2))``.
+
+    Returns
+    -------
+    list[float]
+        One scale value per random-effect term, in the order they appear
+        in ``model.exog_re`` columns.
+    """
+    try:
+        exog_re = result.model.exog_re
+        if exog_re is None:
+            return []
+        arr = np.asarray(exog_re, dtype=np.float64)
+        scales = []
+        for j in range(arr.shape[1]):
+            col = arr[:, j]
+            # Centred RMS: sqrt(mean((col - mean(col))^2))
+            # For intercept (all 1): RMS = 0, use 1 instead
+            rms = np.sqrt(np.mean((col - np.mean(col)) ** 2))
+            scales.append(float(rms) if rms > 0 else 1.0)
+        return scales
+    except Exception:
+        return []
 
 
 def _diagnose_convergence(
     result: Any | None,
     fit_meta: dict[str, Any],
 ) -> dict[str, Any]:
-    """Diagnose convergence, singularity, and boundary fit.
+    """Diagnose convergence, singularity, and boundary fit (Phase 3.2).
 
-    Uses scale-aware (relative) diagnostics:
-    - Singularity: eigenvalue ratio (min/max) rather than absolute threshold
-    - Boundary variance: diagonal / scale ratio
-    - Boundary correlation: off-diagonal correlation magnitude
+    Unit-invariant diagnostics — Phase 3.2 core correction:
+
+    **Structural singularity** uses the correlation matrix
+    ``R = D^{-1/2} G D^{-1/2}``.  R is invariant under diagonal rescaling,
+    so predictor-unit changes never change the classification.
+
+    **Boundary variance** uses the standardised contribution
+    ``q_j = SD(re_j) × scale(Z_j) / SD(residual)``,
+    which is invariant under both response and predictor-unit rescaling.
+
+    **Boundary correlation** uses ``|rho|`` from R directly (already
+    unit-invariant in Phase 3.1).
+
+    Raw covariance eigenvalues/condition numbers are saved as descriptive
+    metadata only (``descriptive_only_unit_dependent: true``) — they are
+    NOT used for classification decisions.
     """
     issues: list[dict[str, Any]] = []
 
@@ -1275,7 +1359,7 @@ def _diagnose_convergence(
 
     converged = bool(getattr(result, "converged", False))
 
-    # --- Scale-aware random-effect diagnostics ---
+    # --- Unit-invariant random-effect diagnostics (Phase 3.2) ---
     is_singular = False
     has_boundary_variance = False
     has_boundary_correlation = False
@@ -1288,98 +1372,141 @@ def _diagnose_convergence(
 
     try:
         cov_re = result.cov_re
-        scale = getattr(result, "scale", 1.0)
+        scale = getattr(result, "scale", 1.0)  # residual variance estimate
         if cov_re is not None:
             cov_re_arr = np.asarray(cov_re).astype(np.float64)
-            if cov_re_arr.ndim == 2 and cov_re_arr.shape[0] > 0:
-                eigvals = np.linalg.eigvalsh(cov_re_arr)
-                eigvals_sorted = np.sort(eigvals)[::-1]
-                max_eigval = float(eigvals_sorted[0]) if len(eigvals_sorted) > 0 else 1.0
-                min_eigval = float(eigvals_sorted[-1]) if len(eigvals_sorted) > 0 else 0.0
+            n_re = cov_re_arr.shape[0]
+            if n_re > 0:
+                re_std = np.sqrt(np.maximum(np.diag(cov_re_arr), 0.0))
+                residual_sd = np.sqrt(max(float(scale), 1e-15))
 
-                # Normalized eigenvalues (relative to largest)
-                normalized_eigvals = (
-                    [round(float(e / max_eigval), 10) for e in eigvals_sorted]
-                    if max_eigval > 0
-                    else [0.0] * len(eigvals_sorted)
+                # -----------------------------------------------------------
+                # 1.  Raw covariance diagnostics (descriptive only)
+                #     These are NOT unit-invariant for predictor rescaling.
+                #     Saved for debugging; NOT used for classification.
+                # -----------------------------------------------------------
+                raw_eigvals = np.sort(np.linalg.eigvalsh(cov_re_arr))[::-1]
+                raw_max = float(raw_eigvals[0]) if len(raw_eigvals) > 0 else 1.0
+                raw_min = float(raw_eigvals[-1]) if len(raw_eigvals) > 0 else 0.0
+                raw_ratio = raw_min / raw_max if raw_max > 0 else 0.0
+                raw_condition = raw_max / raw_min if raw_min > 0 else None
+
+                raw_eigvals_list = [round(float(e), 10) for e in raw_eigvals]
+                raw_normalized = (
+                    [round(float(e / raw_max), 10) for e in raw_eigvals]
+                    if raw_max > 0
+                    else [0.0] * len(raw_eigvals)
                 )
-                eigval_ratio = min_eigval / max_eigval if max_eigval > 0 else 0.0
-                condition = max_eigval / min_eigval if min_eigval > 0 else None
 
-                singularity_details = {
-                    "covariance_eigenvalues": [round(float(e), 10) for e in eigvals_sorted],
-                    "normalized_eigenvalues": normalized_eigvals,
-                    "min_to_max_eigenvalue_ratio": round(eigval_ratio, 12),
-                    "condition_number": round(condition, 2) if condition else None,
-                    "n_random_effects": cov_re_arr.shape[0],
-                    "singularity_threshold_ratio": _RE_SINGULAR_EIG_RATIO,
-                    "near_singular_condition_threshold": _RE_NEAR_SINGULAR_CONDITION,
-                    "threshold_description": (
-                        f"singular if min_eig/max_eig < {_RE_SINGULAR_EIG_RATIO}; "
-                        f"ill-conditioned if condition > {_RE_NEAR_SINGULAR_CONDITION}"
-                    ),
-                }
+                # -----------------------------------------------------------
+                # 2.  Correlation matrix R = D^{-1/2} G D^{-1/2}
+                #     Unit-invariant under G' = D G D (predictor rescaling).
+                # -----------------------------------------------------------
+                std_diag = re_std.copy()
+                # Guard: if any variance is zero, set corresponding std to 1
+                # to avoid division by zero in R construction.  Boundary
+                # variance diagnostic (step 3) handles near-zero variances.
+                zero_var_mask = std_diag < 1e-30
+                std_diag_safe = np.where(zero_var_mask, 1.0, std_diag)
+                corr_matrix = cov_re_arr / np.outer(std_diag_safe, std_diag_safe)
+                # Clamp to [-1, 1] for numerical safety
+                corr_matrix = np.clip(corr_matrix, -1.0, 1.0)
 
-                # Singularity: relative eigenvalue ratio
-                if eigval_ratio < _RE_SINGULAR_EIG_RATIO:
-                    is_singular = True
-                    singularity_message = (
-                        f"Random-effects covariance matrix is singular "
-                        f"(min/max eigenvalue ratio = {eigval_ratio:.3e} "
-                        f"< {_RE_SINGULAR_EIG_RATIO}). "
-                        f"This diagnostic is scale-invariant: changing the "
-                        f"response unit does not change the classification. "
-                        f"Consider simplifying the random-effects structure."
-                    )
-                elif condition and condition > _RE_NEAR_SINGULAR_CONDITION:
-                    # Near-singular (ill-conditioned) but not structurally rank-deficient
-                    issues.append({
-                        "code": "RANDOM_EFFECT_COVARIANCE_ILL_CONDITIONED",
-                        "severity": "warning",
-                        "message": (
-                            f"Random-effects covariance matrix is ill-conditioned "
-                            f"(condition number = {condition:.1f}). "
-                            f"Variance-component estimates may be unstable."
-                        ),
-                    })
+                # Save correlation matrix (rounded)
+                corr_list = [[round(float(corr_matrix[i, j]), 8)
+                             for j in range(n_re)] for i in range(n_re)]
 
-                # Boundary: near-zero variance component (relative to scale)
-                diag_elements = np.diag(cov_re_arr)
-                for idx, var_i in enumerate(diag_elements):
-                    rel_var = float(var_i) / float(scale) if scale and scale > 0 else float(var_i)
-                    if rel_var < _RE_VARIANCE_BOUNDARY_RATIO:
+                # Correlation matrix eigenvalues
+                # For a 2×2 corr matrix [[1, r], [r, 1]]:
+                #   eig(R) = [1+r, 1-r] (up to scaling)
+                #   ratio = (1-|r|)/(1+|r|)
+                corr_eigvals = np.sort(np.linalg.eigvalsh(corr_matrix))[::-1]
+                corr_max = float(corr_eigvals[0]) if len(corr_eigvals) > 0 else 1.0
+                corr_min = float(corr_eigvals[-1]) if len(corr_eigvals) > 0 else 0.0
+                corr_ratio = corr_min / corr_max if corr_max > 0 else 0.0
+                corr_condition = corr_max / corr_min if corr_min > 0 else None
+
+                corr_eigvals_list = [round(float(e), 8) for e in corr_eigvals]
+
+                # -----------------------------------------------------------
+                # 3.  Standardised variance contributions
+                #     q_int = SD(re_int) / SD(residual)
+                #     q_j   = SD(re_j) × scale(Z_j) / SD(residual)   (slope)
+                #     Unit-invariant under both response and predictor rescaling.
+                # -----------------------------------------------------------
+                z_scales = _compute_random_design_scales(result)
+                # Pad or truncate to match n_re
+                while len(z_scales) < n_re:
+                    z_scales.append(1.0)
+                z_scales = z_scales[:n_re]
+
+                q_contributions: list[float] = []
+                for j in range(n_re):
+                    sd_re_j = float(re_std[j])
+                    z_scale_j = float(z_scales[j])
+                    q_j = sd_re_j * z_scale_j / residual_sd
+                    q_contributions.append(round(q_j, 8))
+
+                # -----------------------------------------------------------
+                # 4.  Structural singularity — based on R eigenvalues
+                # -----------------------------------------------------------
+                if n_re >= 2:
+                    if corr_ratio < _RE_CORRELATION_SINGULAR_RATIO:
+                        is_singular = True
+                        singularity_message = (
+                            f"Random-effects correlation structure is singular "
+                            f"(R eigenvalue ratio = {corr_ratio:.4e} "
+                            f"< {_RE_CORRELATION_SINGULAR_RATIO}). "
+                            f"Correlation matrix R is unit-invariant: "
+                            f"predictor-unit rescaling does not change "
+                            f"this classification. "
+                            f"Consider simplifying the random-effects structure."
+                        )
+                # For 1×1 (intercept-only): cannot detect singularity from R.
+                # The standardised contribution q handles near-zero variance.
+
+                # -----------------------------------------------------------
+                # 5.  Boundary variance — based on standardised q_j
+                # -----------------------------------------------------------
+                for idx, q_j in enumerate(q_contributions):
+                    if q_j < _RE_STANDARDIZED_VARIANCE_BOUNDARY:
                         has_boundary_variance = True
                         boundary_variance_message = (
-                            f"Random-effect variance component {idx} is near zero "
-                            f"(diag = {float(var_i):.4e}, relative to residual "
-                            f"scale = {rel_var:.3e} < {_RE_VARIANCE_BOUNDARY_RATIO}). "
+                            f"Random-effect component {idx} standardised "
+                            f"contribution q_{idx} = {q_j:.4e} < "
+                            f"{_RE_STANDARDIZED_VARIANCE_BOUNDARY}. "
+                            f"(SD(re) = {float(re_std[idx]):.4e}, "
+                            f"scale(Z) = {float(z_scales[idx]):.4e}, "
+                            f"SD(residual) = {residual_sd:.4e}). "
+                            f"This diagnostic is unit-invariant. "
                             f"Consider removing this random-effect term."
                         )
                         boundary_variance_details = {
                             "affected_component_index": idx,
-                            "variance_value": round(float(var_i), 8),
-                            "residual_scale": round(float(scale), 8) if scale else None,
-                            "relative_to_scale": round(rel_var, 8),
-                            "threshold": _RE_VARIANCE_BOUNDARY_RATIO,
+                            "variance_value": round(float(cov_re_arr[idx, idx]), 8),
+                            "re_standard_deviation": round(float(re_std[idx]), 8),
+                            "z_scale": round(float(z_scales[idx]), 8),
+                            "standardized_contribution": round(q_j, 8),
+                            "residual_sd": round(residual_sd, 8),
+                            "threshold": _RE_STANDARDIZED_VARIANCE_BOUNDARY,
                         }
                         break  # Report first boundary variance
 
-                # Boundary: near-perfect correlation
-                if cov_re_arr.shape[0] >= 2:
-                    # Build correlation matrix
-                    std = np.sqrt(np.diag(cov_re_arr))
-                    with np.errstate(invalid="ignore", divide="ignore"):
-                        corr = cov_re_arr / np.outer(std, std)
-                    for i in range(cov_re_arr.shape[0]):
-                        for j in range(i + 1, cov_re_arr.shape[1]):
-                            r_val = abs(float(corr[i, j]))
+                # -----------------------------------------------------------
+                # 6.  Boundary correlation — based on |rho| from R
+                # -----------------------------------------------------------
+                if n_re >= 2:
+                    for i in range(n_re):
+                        for j in range(i + 1, n_re):
+                            r_val = abs(float(corr_matrix[i, j]))
                             if r_val > _RE_CORRELATION_BOUNDARY_THRESHOLD:
                                 has_boundary_correlation = True
-                                corr_val = float(corr[i, j])
+                                corr_val = float(corr_matrix[i, j])
                                 boundary_correlation_message = (
-                                    f"Random-effects correlation between components "
-                                    f"{i} and {j} is near the boundary "
-                                    f"(corr = {corr_val:.4f}, |corr| > "
+                                    f"Random-effects correlation between "
+                                    f"components {i} and {j} is near the "
+                                    f"boundary (corr = {corr_val:.4f}, "
+                                    f"|corr| > "
                                     f"{_RE_CORRELATION_BOUNDARY_THRESHOLD}). "
                                     f"The random-effects structure may be "
                                     f"over-parameterised."
@@ -1392,6 +1519,39 @@ def _diagnose_convergence(
                                 break
                         if has_boundary_correlation:
                             break
+
+                # -----------------------------------------------------------
+                # 7.  Assemble singularity_details
+                # -----------------------------------------------------------
+                singularity_details = {
+                    # Unit-invariant structural diagnostics
+                    "correlation_matrix": corr_list,
+                    "correlation_eigenvalues": corr_eigvals_list,
+                    "correlation_min_to_max_eigenvalue_ratio": round(corr_ratio, 12),
+                    "correlation_condition_number": round(corr_condition, 2)
+                    if corr_condition else None,
+                    "correlation_singularity_threshold": _RE_CORRELATION_SINGULAR_RATIO,
+                    "standardized_variance_contributions": q_contributions,
+                    "standardized_variance_boundary_threshold":
+                        _RE_STANDARDIZED_VARIANCE_BOUNDARY,
+                    "z_scales": [round(float(z), 8) for z in z_scales],
+                    "residual_sd": round(residual_sd, 8),
+                    # Descriptive-only raw covariance metrics (unit-dependent)
+                    "raw_covariance_eigenvalues": raw_eigvals_list,
+                    "raw_covariance_normalized_eigenvalues": raw_normalized,
+                    "raw_covariance_min_to_max_eigenvalue_ratio": round(raw_ratio, 12),
+                    "raw_covariance_condition_number": round(raw_condition, 2)
+                    if raw_condition else None,
+                    "raw_covariance_note": (
+                        "Raw covariance eigenvalues and condition numbers "
+                        "are unit-dependent (change under predictor-unit "
+                        "rescaling). They are provided for debugging only "
+                        "and are NOT used for singularity/boundary "
+                        "classification decisions."
+                    ),
+                    "n_random_effects": n_re,
+                }
+
     except Exception:
         pass
 

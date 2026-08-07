@@ -240,8 +240,14 @@ See `scripts/scistat_skill/mixed.py` for the complete output contract:
 - `fixed_effects`: estimates, SE, z-statistics (asymptotic normal), p-values, confidence intervals, categorical reference provenance
 - `random_effects`: variance components, BLUPs
 - `fit_summary`: log-likelihood, AIC/BIC (null under REML with status), estimation method
-- `convergence`: convergence status, scale-aware singularity (eigenvalue ratios), three distinct boundary diagnostics
+- `convergence`: convergence status, unit-invariant singularity diagnostics (correlation matrix eigenvalues for structural singularity, standardized variance contributions q_j = SD(b_j) × scale(Z_j) / SD(residual) for boundary variance, |ρ| from correlation matrix for boundary correlation; raw covariance eigenvalues saved as descriptive-only metadata)
 
+Key Phase 3.2 corrections:
+- Raw covariance eigenvalues and condition numbers are NOT invariant under predictor-unit changes (diagonal congruence G' = D G D changes raw eigenvalues)
+- Structural singularity: correlation matrix R = diag(G)^(-1/2) G diag(G)^(-1/2) eigenvalues — genuinely invariant under diagonal rescaling
+- Boundary variance: standardized contributions q_j = SD(b_j) × scale(Z_j) / SD(residual) — invariant under both predictor and response rescaling
+- Boundary correlation: |ρ| from correlation matrix R — invariant under diagonal rescaling
+- Raw covariance eigenvalues reported as descriptive-only metadata with explicit caveat
 Key Phase 3.1 corrections:
 - Design matrix rank checked on actual expanded design matrix via SVD, not pairwise correlation
 - Fixed-effect inference uses asymptotic normal (z), not t-distribution

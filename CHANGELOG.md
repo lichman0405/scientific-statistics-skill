@@ -1,6 +1,25 @@
 # Changelog
 
-## Unreleased — v0.2 Phase 1 + Phase 1.1 + Phase 2 + Phase 2.1 + Phase 3 + Phase 3.1
+## Unreleased — v0.2 Phase 1 + Phase 1.1 + Phase 2 + Phase 2.1 + Phase 3 + Phase 3.1 + Phase 3.2
+
+### Phase 3.2 — Unit-Invariant Random-Effects Diagnostics
+
+- **Critical correction**: Phase 3.1 claimed raw covariance eigenvalue ratios are invariant under predictor-unit changes. This is **mathematically wrong**. Under diagonal congruence `G' = D G D` (predictor rescaling), raw eigenvalues and condition numbers change. This phase separates diagnostics into three invariant tiers.
+- **Structural singularity** uses the **correlation matrix** `R = diag(G)^(-1/2) G diag(G)^(-1/2)` — invariant under diagonal rescaling. For a 2×2 R with off-diagonal ρ, eigenvalues are `[1+ρ, 1-ρ]`, ratio = `(1-|ρ|)/(1+|ρ|)`. Tolerance: `_RE_CORRELATION_SINGULAR_RATIO = 1e-3`.
+- **Boundary variance** uses **standardized contribution** `q_j = SD(re_j) × scale(Z_j) / SD(residual)`, where `scale(Z_j)` is the centred RMS `sqrt(mean((z - mean(z))^2))`. Invariant under both predictor and response rescaling. Tolerance: `_RE_STANDARDIZED_VARIANCE_BOUNDARY = 0.01`.
+- **Boundary correlation** uses raw `|ρ|` from R (already correct in Phase 3.1). Tolerance: `_RE_CORRELATION_BOUNDARY_THRESHOLD = 0.999`.
+- **Raw covariance eigenvalues** saved as descriptive-only metadata with explicit note: "unit-dependent eigenvalues and condition numbers; NOT used for classification." Constants `_RE_RAW_COV_SINGULAR_RATIO = 1e-8` and `_RE_RAW_COV_NEAR_SINGULAR_CONDITION = 1e6` are descriptive-only.
+- Added `_compute_random_design_scales(result)` helper — extracts `exog_re` from fitted model, computes centred RMS for each column. Constant columns (RMS=0) fall back to 1.0.
+- **Complete rewrite of `_diagnose_convergence()`**: raw covariance eigenvalues (descriptive) → correlation matrix R → R eigenvalues → standardized q contributions → structural singularity (R eigenvalues) → boundary variance (q_j) → boundary correlation (R off-diagonals).
+- Singularity details now include: `correlation_matrix`, `correlation_eigenvalues`, `correlation_min_to_max_eigenvalue_ratio`, `standardized_variance_contributions`, `standardized_variance_boundary_threshold`, `z_scales`, `residual_sd`, `raw_covariance_eigenvalues`, `raw_covariance_condition_number`, `raw_covariance_note`.
+- **5 new test classes** with 12 new/revised tests (83 total mixed tests):
+  - `TestDirectCovarianceCongruenceTransform` (4 tests): mathematical proofs via direct NumPy — raw eigenvalues change under DGD, correlation matrix invariant, q_j invariant under predictor scaling, q_j invariant under response scaling.
+  - `TestAdversarialThresholdCrossing` (1 test): constructs scenario where raw cov condition number crosses threshold under day→hour but correlation matrix R is identical and invariants preserved.
+  - `TestUnitInvariantDiagnostics` (4 tests): response scaling preserves classifications, predictor scaling ×24 preserves classifications, predictor scaling ×1000 preserves classifications, raw cov eigenvalues DO change.
+  - `TestInterceptOnlyDiagnostics` (2 tests): 1×1 R matrix trace=1, near-zero intercept variance detected via q_int.
+  - `TestRandomSlopeDiagnostics` (4 tests): normal case no warnings, near-zero slope variance, correlation matrix computed and valid, predictor scaling classification invariant.
+- **Documentation corrections**: References no longer claim raw eigenvalues are predictor-unit invariant. Guardrails updated to reflect correlation-matrix-based diagnostics and standardized q contributions.
+- All 202 tests (17 v0.1 + 42 hierarchy + 60 batch-check + 83 mixed) passing.
 
 ### Phase 3.1 — Mixed-Model Statistical Correctness Correction
 

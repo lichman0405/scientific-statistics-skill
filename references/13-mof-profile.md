@@ -231,6 +231,7 @@ dropped.
 - Fewer than 5 batches → unstable variance estimates (warning, heuristic only)
 - `independence_status = "needs_confirmation"` → blocked
 - Never interpret BLUPs as "true batch effects" without shrinkage caveat
+- **Unit-invariant diagnostics**: All singularity/boundary classifications use unit-invariant measures — correlation matrix eigenvalues, standardized q_j contributions, and |ρ| from R. Changing predictor units (e.g., hours to days) or response units (e.g., m²/g to cm²/g) does not change classification. Raw covariance eigenvalues are descriptive-only, not used for classification.
 
 ### Phase 3.1 corrections for MOF analysis
 
