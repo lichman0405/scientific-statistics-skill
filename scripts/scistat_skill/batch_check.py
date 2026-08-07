@@ -1,14 +1,36 @@
-"""Batch and confounding diagnostics for v0.2 Phase 2.
+"""Batch and confounding diagnostics for v0.2 Phase 2.1.
 
 Detects structural confounding between a factor of interest (e.g., treatment)
 and nuisance variables (e.g., batch, operator, instrument, reagent lot).
 
-Key design principle: operates on EXPERIMENTAL UNITS, not technical
-measurements.  Two synthesis batches with 10 technical measurements each
-still count as 2 experimental units in every cross-tabulation and diagnostic.
+Key design principles
+---------------------
+1. Diagnostics operate on EXPERIMENTAL UNITS, not technical measurements.
+   Two synthesis batches with 10 technical measurements each still count as
+   2 experimental units in every cross-tabulation.
 
-This module is diagnostic only — it identifies structural design problems.
-It does NOT fit models, apply corrections, or estimate batch effects.
+2. Diagnostic deduplication must NEVER be reused blindly for mixed-model
+   fitting.  Mixed models require observation-level data with
+   experimental-unit grouping preserved.  The diagnostic experimental-unit
+   table and the model observation table serve different purposes.
+
+3. This module is diagnostic only — it identifies structural design
+   problems.  It does NOT fit models, apply corrections, or estimate
+   batch effects.
+
+experimental_unit_count semantics
+---------------------------------
+``experimental_unit_count`` = number of independent experimental units /
+clusters.  It is used for:
+
+* independent-cluster counting;
+* random-effect grouping support assessment;
+* design coverage analysis;
+* inference-stability warnings.
+
+It must NOT be equated to "effective sample size for fixed effects" in
+mixed models.  Mixed-effects fixed-effect precision depends on the full
+observation structure and covariance model, not just the cluster count.
 """
 
 from __future__ import annotations
@@ -35,15 +57,6 @@ CONFOUNDING_CLASSIFICATIONS = frozenset({
     SINGLE_FACTOR_LEVEL_DESIGN,
 })
 
-# Confidence qualifiers for non-blocking classifications
-CONFIDENCE_QUALIFIERS = frozenset({
-    "treatment_in_single_nuisance_level",
-    "nuisance_level_with_single_treatment",
-    "design_imbalance",
-    "empty_cells",
-    "coverage_gaps",
-})
-
 # ---------------------------------------------------------------------------
 # Column-name heuristics
 # ---------------------------------------------------------------------------
@@ -60,6 +73,10 @@ _SYNTHESIS_CANDIDATES = [
 ]
 _OPERATOR_CANDIDATES = ["operator", "experimenter", "technician"]
 _INSTRUMENT_CANDIDATES = ["instrument", "device", "machine", "instrument_id"]
+_OBSERVATION_LEVEL_CANDIDATES = [
+    "time_point", "time", "day", "hour", "cycle", "measurement_id",
+    "measurement", "meas_id", "run_id",
+]
 
 
 def _guess_column(df: pd.DataFrame, candidates: list[str]) -> str | None:
@@ -89,6 +106,9 @@ def check_batch_confounding(
     factor_column: str | None = None,
     nuisance: str | None = None,
     nuisance_column: str | None = None,
+    # Phase 2.1 — independence propagation and observation-level awareness
+    independence_status: str | None = None,
+    observation_level_columns: list[str] | None = None,
 ) -> dict[str, Any]:
     """Diagnose treatment × batch confounding in an experimental design.
 
@@ -98,14 +118,16 @@ def check_batch_confounding(
     Parameters
     ----------
     df : pd.DataFrame
-        Tabular experimental data.
+        Tabular experimental data — the full observation table, including
+        technical replicates and repeated measures.
     treatment_column : str, optional
         Column identifying treatment / condition assignment.
     batch_column : str, optional
         Column identifying batch / processing-run / reagent-lot.
     synthesis_column : str, optional
         Column identifying the independent synthesis unit.  Rows sharing
-        the same synthesis_id are deduplicated to one experimental unit.
+        the same synthesis_id are deduplicated to one experimental unit
+        for diagnostic cross-tabulation.
     experimental_unit_column : str, optional
         Explicit column whose unique values define experimental units.
         Takes precedence over ``synthesis_column`` when both are provided.
@@ -123,16 +145,33 @@ def check_batch_confounding(
         Generic name/column for the nuisance variable.  When both
         ``batch_column`` and ``nuisance_column`` are given,
         ``nuisance_column`` wins.
+    independence_status : str, optional
+        Scientific independence status propagated from hierarchy module
+        or explicit input.  One of ``"confirmed"``, ``"assumed"``,
+        ``"needs_confirmation"``.  When not provided, defaults to
+        ``"assumed"`` with source ``"inferred_default"``.
+    observation_level_columns : list[str], optional
+        Columns that are allowed to vary within an experimental unit
+        (e.g. ``time_point``, ``cycle``, ``measurement_id``).  These are
+        NOT checked for unit-level consistency.  Auto-detected from
+        column-name heuristics when not provided.
 
     Returns
     -------
     dict
         Structured diagnostic report with keys:
-        ``experimental_unit_count``, ``factor``, ``nuisance_variable``,
+        ``experimental_unit_count``, ``observation_count``,
+        ``factor``, ``nuisance_variable``,
         ``factor_levels``, ``nuisance_levels``, ``cross_tab``,
         ``empty_cells``, ``coverage``, ``balance_summary``,
         ``confounding_classification``, ``identifiability``,
-        ``issues``, ``independence_status``.
+        ``issues``, ``independence_status``,
+        ``independence_status_source``,
+        ``experimental_unit_consistency``.
+
+        Note: ``experimental_unit_count`` is the number of independent
+        clusters, NOT the effective sample size for fixed effects in a
+        mixed model.
     """
     # Resolve primary factor/nuisance
     factor_name = factor or "treatment"
@@ -143,27 +182,62 @@ def check_batch_confounding(
     synth_col = synthesis_column or _guess_column(df, _SYNTHESIS_CANDIDATES)
     eu_col = experimental_unit_column
 
-    # --- Build experimental-unit-level DataFrame ---
+    # Resolve independence status
+    ind_status, ind_source = _resolve_independence_status(independence_status)
+
+    # Resolve observation-level columns (allowed to vary within unit)
+    obs_level_cols = _resolve_observation_level_columns(df, observation_level_columns)
+
+    # --- Step 1: Validate unit-level consistency before deduplication ---
+    consistency_issues, consistency_valid = _validate_unit_consistency(
+        df, factor_col, nuisance_col, synth_col, eu_col,
+        obs_level_cols, factor_name, nuisance_name,
+    )
+
+    # --- Step 2: Build diagnostic experimental-unit table ---
     eu_df = _build_experimental_unit_table(df, synth_col, eu_col)
 
-    # --- Core factor-vs-nuisance diagnostics ---
-    report = _check_factor_nuisance(eu_df, factor_col, nuisance_col, factor_name, nuisance_name)
+    # --- Step 3: Core factor-vs-nuisance diagnostics ---
+    report = _check_factor_nuisance(
+        eu_df, factor_col, nuisance_col, factor_name, nuisance_name,
+    )
+
+    # --- Step 4: Attach consistency, independence, and observation info ---
+    report["experimental_unit_consistency"] = {
+        "valid": consistency_valid,
+        "issues": consistency_issues,
+    }
+    report["independence_status"] = ind_status
+    report["independence_status_source"] = ind_source
+    report["observation_count"] = len(df)
+
+    # Merge consistency issues into main issue list
+    all_issues = consistency_issues + report.get("issues", [])
+    report["issues"] = all_issues
 
     # --- Operator diagnostics ---
     op_col = operator_column or _guess_column(df, _OPERATOR_CANDIDATES)
     if op_col and op_col in df.columns and op_col != factor_col and op_col != nuisance_col:
         op_eu = _build_experimental_unit_table(df, synth_col, eu_col)
-        report["operator_diagnostics"] = _check_factor_nuisance(
+        op_report = _check_factor_nuisance(
             op_eu, factor_col, op_col, factor_name, "operator",
         )
+        op_report["independence_status"] = ind_status
+        op_report["independence_status_source"] = ind_source
+        op_report["observation_count"] = len(df)
+        report["operator_diagnostics"] = op_report
 
     # --- Instrument diagnostics ---
     inst_col = instrument_column or _guess_column(df, _INSTRUMENT_CANDIDATES)
     if inst_col and inst_col in df.columns and inst_col != factor_col and inst_col != nuisance_col:
         inst_eu = _build_experimental_unit_table(df, synth_col, eu_col)
-        report["instrument_diagnostics"] = _check_factor_nuisance(
+        inst_report = _check_factor_nuisance(
             inst_eu, factor_col, inst_col, factor_name, "instrument",
         )
+        inst_report["independence_status"] = ind_status
+        inst_report["independence_status_source"] = ind_source
+        inst_report["observation_count"] = len(df)
+        report["instrument_diagnostics"] = inst_report
 
     return report
 
@@ -173,7 +247,6 @@ def check_factor_nuisance_confounding(
     *,
     factor_column: str,
     nuisance_column: str,
-    experimental_unit_column: str | None = None,
     factor_label: str = "factor",
     nuisance_label: str = "nuisance",
 ) -> dict[str, Any]:
@@ -187,7 +260,150 @@ def check_factor_nuisance_confounding(
 
 
 # ===================================================================
-# Internal helpers
+# Independence status resolution
+# ===================================================================
+
+
+def _resolve_independence_status(
+    explicit: str | None,
+) -> tuple[str, str]:
+    """Resolve independence_status and its source.
+
+    Returns (status, source).
+    source is one of: "explicit", "inferred_default".
+    The caller (batch-check) does not override hierarchy's needs_confirmation.
+    """
+    if explicit is not None:
+        valid = {"confirmed", "assumed", "needs_confirmation"}
+        if explicit in valid:
+            return explicit, "explicit"
+    return "assumed", "inferred_default"
+
+
+def _resolve_observation_level_columns(
+    df: pd.DataFrame,
+    explicit: list[str] | None,
+) -> list[str]:
+    """Determine which columns are observation-level (allowed to vary within unit)."""
+    if explicit is not None:
+        return [c for c in explicit if c in df.columns]
+    # Auto-detect from heuristics
+    return [
+        c for c in df.columns
+        if str(c).lower().replace(" ", "_") in _OBSERVATION_LEVEL_CANDIDATES
+    ]
+
+
+# ===================================================================
+# Unit-level consistency validation
+# ===================================================================
+
+
+def _validate_unit_consistency(
+    df: pd.DataFrame,
+    factor_col: str | None,
+    nuisance_col: str | None,
+    synthesis_col: str | None,
+    eu_col: str | None,
+    obs_level_cols: list[str],
+    factor_label: str,
+    nuisance_label: str,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Validate that unit-level variables are consistent within each unit.
+
+    Factor and nuisance are treated as unit-level assignments by default.
+    If they vary within an experimental unit (and are not marked as
+    observation-level), that is a blocking data error.
+
+    Returns (issues, valid).
+    """
+    issues: list[dict[str, Any]] = []
+
+    if df.empty:
+        return issues, True
+
+    # Determine the grouping column
+    group_col: str | None = None
+    if eu_col and eu_col in df.columns:
+        group_col = eu_col
+    elif synthesis_col and synthesis_col in df.columns:
+        group_col = synthesis_col
+
+    if group_col is None:
+        # No grouping column — cannot validate consistency
+        return issues, True
+
+    # --- Check factor consistency ---
+    # Only check if factor_col exists and is NOT observation-level
+    if factor_col and factor_col in df.columns and factor_col not in obs_level_cols:
+        _, inconsistent = _find_inconsistent_groups(df, group_col, factor_col)
+        if inconsistent:
+            n_bad = len(inconsistent)
+            example = list(inconsistent)[:5]
+            issues.append({
+                "code": "INCONSISTENT_FACTOR_WITHIN_EXPERIMENTAL_UNIT",
+                "severity": "blocking",
+                "message": (
+                    f"{factor_label} column '{factor_col}' has multiple "
+                    f"different values within the same experimental unit "
+                    f"for {n_bad} unit(s): {example}. "
+                    f"{factor_label} is a unit-level assignment and must be "
+                    f"consistent within each {group_col}. "
+                    f"If {factor_label} legitimately varies within units, "
+                    f"declare it as an observation-level column."
+                ),
+                "affected_unit_count": n_bad,
+                "affected_units": sorted(example)[:10],
+            })
+
+    # --- Check nuisance consistency ---
+    if nuisance_col and nuisance_col in df.columns and nuisance_col not in obs_level_cols:
+        _, inconsistent = _find_inconsistent_groups(df, group_col, nuisance_col)
+        if inconsistent:
+            n_bad = len(inconsistent)
+            example = list(inconsistent)[:5]
+            issues.append({
+                "code": "INCONSISTENT_NUISANCE_WITHIN_EXPERIMENTAL_UNIT",
+                "severity": "blocking",
+                "message": (
+                    f"{nuisance_label} column '{nuisance_col}' has multiple "
+                    f"different values within the same experimental unit "
+                    f"for {n_bad} unit(s): {example}. "
+                    f"{nuisance_label} is a unit-level nuisance variable and "
+                    f"must be consistent within each {group_col}. "
+                    f"If {nuisance_label} legitimately varies within units, "
+                    f"declare it as an observation-level column."
+                ),
+                "affected_unit_count": n_bad,
+                "affected_units": sorted(example)[:10],
+            })
+
+    valid = not any(i["severity"] == "blocking" for i in issues)
+    return issues, valid
+
+
+def _find_inconsistent_groups(
+    df: pd.DataFrame,
+    group_col: str,
+    check_col: str,
+) -> tuple[set[str], set[str]]:
+    """Find groups where check_col has multiple distinct non-null values.
+
+    Returns (consistent_group_ids, inconsistent_group_ids).
+    """
+    # Drop rows where check_col is null — missing values are handled separately
+    valid = df[[group_col, check_col]].dropna(subset=[check_col])
+    if valid.empty:
+        return set(), set()
+
+    grouped = valid.groupby(group_col)[check_col].nunique()
+    consistent = set(grouped[grouped <= 1].index)
+    inconsistent = set(grouped[grouped > 1].index)
+    return consistent, inconsistent
+
+
+# ===================================================================
+# Table builders — diagnostic vs model observation
 # ===================================================================
 
 
@@ -196,29 +412,79 @@ def _build_experimental_unit_table(
     synthesis_col: str | None,
     eu_col: str | None,
 ) -> pd.DataFrame:
-    """Deduplicate a DataFrame to experimental-unit level.
+    """Build the DIAGNOSTIC experimental-unit table.
 
-    One experimental unit = one row in the returned DataFrame.
-    Technical / repeated measurements sharing the same experimental-unit
-    identifier are collapsed to a single representative row.
+    One experimental unit = one row.  Technical / repeated measurements
+    sharing the same experimental-unit identifier are collapsed to a
+    single representative row.
+
+    **This table is for diagnostic purposes only** (cross-tabulation,
+    confounding detection, coverage analysis).  It must NOT be used as
+    the default fitting dataset for mixed-effects models.
+
+    For model fitting, use the full observation table with
+    experimental_unit_id preserved as a grouping variable.
     """
     if df.empty:
         return df
 
     if eu_col and eu_col in df.columns:
-        # Deduplicate by explicit experimental_unit column
         eu_df = df.drop_duplicates(subset=[eu_col]).copy()
         return eu_df
 
     if synthesis_col and synthesis_col in df.columns:
-        # Deduplicate by synthesis_id — one row per unique synthesis
-        # If multiple rows share the same synthesis_id, keep the first
         eu_df = df.drop_duplicates(subset=[synthesis_col]).copy()
         return eu_df
 
     # No deduplication key — each row is treated as one experimental unit
-    # but we warn about this assumption
     return df.copy()
+
+
+def build_model_observation_table(
+    df: pd.DataFrame,
+    *,
+    synthesis_column: str | None = None,
+    experimental_unit_column: str | None = None,
+) -> pd.DataFrame:
+    """Build the MODEL observation table for Phase 3 mixed-effects fitting.
+
+    Unlike the diagnostic experimental-unit table, this preserves ALL
+    valid observation rows with their experimental-unit grouping intact.
+    Every row keeps its original response, time/cycle, and measurement
+    metadata.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Full observation table including technical replicates and
+        repeated measures.
+    synthesis_column : str, optional
+        Column identifying the experimental unit.
+    experimental_unit_column : str, optional
+        Explicit experimental-unit column.  Takes precedence.
+
+    Returns
+    -------
+    pd.DataFrame
+        The full observation table with an ``experimental_unit_id``
+        column added (or the existing one preserved).
+    """
+    result = df.copy()
+
+    if experimental_unit_column and experimental_unit_column in result.columns:
+        result["experimental_unit_id"] = result[experimental_unit_column]
+    elif synthesis_column and synthesis_column in result.columns:
+        result["experimental_unit_id"] = result[synthesis_column]
+    else:
+        # Fallback: use row index as pseudo-unit (with warning in docs)
+        result["experimental_unit_id"] = [f"row_{i}" for i in range(len(result))]
+
+    return result
+
+
+# ===================================================================
+# Core diagnostic engine
+# ===================================================================
 
 
 def _check_factor_nuisance(
@@ -228,7 +494,10 @@ def _check_factor_nuisance(
     factor_label: str,
     nuisance_label: str,
 ) -> dict[str, Any]:
-    """Core factor-vs-nuisance diagnostic engine."""
+    """Core factor-vs-nuisance diagnostic engine.
+
+    Operates on a diagnostic experimental-unit table (one row per unit).
+    """
     issues: list[dict[str, Any]] = []
 
     # --- Guard: missing columns ---
@@ -423,9 +692,6 @@ def _classify_confounding(
         ])
 
     # --- COMPLETE confounding ---
-    # Definition: each nuisance level has exactly one factor level
-    #             AND each factor level appears in exactly one nuisance level.
-    # Result: factor and nuisance are perfectly aliased.
     all_batches_single_treatment = all(
         len(treatments_per_nuisance[nl]) == 1 for nl in nuisance_levels
     )
@@ -454,8 +720,6 @@ def _classify_confounding(
         return COMPLETE_CONFOUNDING, issues
 
     # --- PARTIAL confounding ---
-    # Some empty cells, or some factor levels in only one nuisance level,
-    # or some nuisance levels with only one factor level.
     has_empty = len([
         (fl, nl) for fl in factor_levels for nl in nuisance_levels
         if cross_tab[fl][nl] == 0
@@ -469,7 +733,6 @@ def _classify_confounding(
     )
 
     if has_empty or some_factor_single_nuisance or some_nuisance_single_factor:
-        # Gather specific issues
         if some_nuisance_single_factor:
             single_treatment_batches = [
                 nl for nl in nuisance_levels
@@ -545,7 +808,6 @@ def _classify_confounding(
         return PARTIAL_CONFOUNDING, issues
 
     # --- No apparent confounding ---
-    # Every factor level appears in every nuisance level with >0 units
     return NO_APPARENT_CONFOUNDING, issues
 
 
@@ -561,37 +823,24 @@ def _diagnose_identifiability(
     Uses contingency-based analysis rather than raw design-matrix rank
     to produce interpretable diagnostic output.
     """
-    # --- Treatment nested in nuisance ---
-    # True when: every factor level appears in EXACTLY ONE nuisance level.
-    # Consequence: factor effect confounded with nuisance for within-nuisance comparisons.
     factor_nested_in_nuisance = all(
         sum(1 for nl in nuisance_levels if cross_tab[fl][nl] > 0) == 1
         for fl in factor_levels
     )
 
-    # --- Nuisance nested in treatment ---
-    # True when: every nuisance level contains EXACTLY ONE factor level.
-    # Consequence: nuisance effect confounded with factor.
     nuisance_nested_in_factor = all(
         sum(1 for fl in factor_levels if cross_tab[fl][nl] > 0) == 1
         for nl in nuisance_levels
     )
 
-    # --- Complete aliasing ---
     complete_aliasing = factor_nested_in_nuisance and nuisance_nested_in_factor
 
-    # --- Empty cells ---
     empty_pairs: list[dict[str, str]] = []
     for fl in factor_levels:
         for nl in nuisance_levels:
             if cross_tab[fl][nl] == 0:
                 empty_pairs.append({"factor_level": fl, "nuisance_level": nl})
 
-    # --- Treatment effect identifiable ---
-    # The factor effect is identifiable when:
-    # - At least one factor level appears in >1 nuisance level, OR
-    # - At least one nuisance level contains >1 factor level
-    # AND the design is not completely aliased
     if complete_aliasing:
         treatment_effect_identifiable = False
         reason = (
@@ -631,7 +880,6 @@ def _diagnose_identifiability(
             f"do not guarantee absence of bias — interpret with caution."
         )
 
-    # --- Per-cell experimental unit counts ---
     cell_counts: dict[str, int] = {}
     for fl in factor_levels:
         for nl in nuisance_levels:
@@ -639,7 +887,6 @@ def _diagnose_identifiability(
             if c > 0:
                 cell_counts[f"{fl} × {nl}"] = c
 
-    # --- Design aliasing details ---
     aliasing: list[dict[str, Any]] = []
     if factor_nested_in_nuisance:
         for fl in factor_levels:
@@ -684,5 +931,3 @@ def _diagnose_identifiability(
         },
         "design_aliasing_details": aliasing,
     }
-
-

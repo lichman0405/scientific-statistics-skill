@@ -152,6 +152,49 @@ The internal design supports arbitrary `factor × nuisance_variable` pairs
 (treatment × batch, temperature × reagent_lot, treatment × operator,
 treatment × instrument) without hardcoding treatment/batch semantics.
 
+### Diagnostic table vs model observation table (Phase 2.1)
+
+The module maintains two distinct table concepts:
+
+| Concept | Purpose | Rows |
+|---|---|---|
+| **Diagnostic experimental-unit table** | Cross-tabulation, confounding detection, coverage, identifiability | One per experimental unit |
+| **Model observation table** | Mixed-effects fitting, repeated measures, variance decomposition | All valid observations with experimental_unit_id |
+
+**Hard rule**: Diagnostic deduplication must never be reused blindly for
+mixed-model fitting. Mixed models require observation-level data with
+experimental-unit grouping preserved.
+
+Use `build_model_observation_table()` to construct the observation-level
+table for Phase 3+ model fitting.
+
+### Unit-level consistency validation (Phase 2.1)
+
+Before deduplication, the module validates that unit-level variables
+(factor, nuisance) are consistent within each experimental unit:
+
+- `INCONSISTENT_FACTOR_WITHIN_EXPERIMENTAL_UNIT` (blocking): factor varies within a unit
+- `INCONSISTENT_NUISANCE_WITHIN_EXPERIMENTAL_UNIT` (blocking): nuisance varies within a unit
+
+Observation-level variables (time_point, cycle, measurement_id) are
+excluded from consistency checks — they are expected to vary within units.
+
+### Independence status propagation (Phase 2.1)
+
+Batch-check propagates `independence_status` from hierarchy or explicit input:
+- Source `"explicit"`: status provided directly or from hierarchy
+- Source `"inferred_default"`: no status given → defaults to `"assumed"`
+
+`needs_confirmation` is never overridden to `"assumed"` by batch-check.
+
+### experimental_unit_count semantics (Phase 2.1)
+
+`experimental_unit_count` = number of independent experimental units /
+clusters. It is used for cluster counting, random-effect grouping support
+assessment, and design coverage analysis. It must NOT be equated to
+"effective sample size for fixed effects" in mixed models — that depends
+on the full observation structure and covariance model.
+
 ## Stop conditions
 
 Do not inferentially analyze when:

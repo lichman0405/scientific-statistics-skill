@@ -968,3 +968,320 @@ def test_batch_check_and_hierarchy_agree_on_experimental_units():
     assert hier["summary"]["experimental_unit_count"] == 2
     # Batch check deduplicates to same 2 units
     assert batch["experimental_unit_count"] == 2
+
+
+# ===================================================================
+# Phase 2.1 — Correction tests
+# ===================================================================
+
+
+# -------------------------------------------------------------------
+# C1 — Inconsistent treatment within experimental unit
+# -------------------------------------------------------------------
+
+
+def test_c1_inconsistent_treatment_within_unit():
+    """S001 has row 1 treatment=A, row 2 treatment=B.
+    Must be blocking with INCONSISTENT_FACTOR_WITHIN_EXPERIMENTAL_UNIT."""
+    df = pd.DataFrame({
+        "synthesis_id": ["S001", "S001", "S002", "S002"],
+        "treatment": ["A", "B", "Control", "Control"],
+        "batch": ["B1", "B1", "B2", "B2"],
+    })
+    result = check_batch_confounding(
+        df,
+        treatment_column="treatment",
+        batch_column="batch",
+        synthesis_column="synthesis_id",
+    )
+    codes = _codes(result["issues"])
+    assert "INCONSISTENT_FACTOR_WITHIN_EXPERIMENTAL_UNIT" in codes
+    sev = _severities(result["issues"])
+    assert sev["INCONSISTENT_FACTOR_WITHIN_EXPERIMENTAL_UNIT"] == "blocking"
+
+
+def test_c1_inconsistent_treatment_explicit_eu_column():
+    """Same inconsistency detected via explicit experimental_unit column."""
+    df = pd.DataFrame({
+        "eu": ["EU1", "EU1", "EU2", "EU2"],
+        "treatment": ["A", "B", "Control", "Control"],
+        "batch": ["B1", "B1", "B2", "B2"],
+    })
+    result = check_batch_confounding(
+        df,
+        treatment_column="treatment",
+        batch_column="batch",
+        experimental_unit_column="eu",
+    )
+    assert "INCONSISTENT_FACTOR_WITHIN_EXPERIMENTAL_UNIT" in _codes(result["issues"])
+
+
+# -------------------------------------------------------------------
+# C2 — Inconsistent batch within experimental unit
+# -------------------------------------------------------------------
+
+
+def test_c2_inconsistent_batch_within_unit():
+    """Same experimental unit labeled B1 and B2 → blocking."""
+    df = pd.DataFrame({
+        "synthesis_id": ["S001", "S001", "S002", "S002"],
+        "treatment": ["Control", "Control", "Drug", "Drug"],
+        "batch": ["B1", "B2", "B1", "B1"],
+    })
+    result = check_batch_confounding(
+        df,
+        treatment_column="treatment",
+        batch_column="batch",
+        synthesis_column="synthesis_id",
+    )
+    codes = _codes(result["issues"])
+    assert "INCONSISTENT_NUISANCE_WITHIN_EXPERIMENTAL_UNIT" in codes
+    sev = _severities(result["issues"])
+    assert sev["INCONSISTENT_NUISANCE_WITHIN_EXPERIMENTAL_UNIT"] == "blocking"
+
+
+# -------------------------------------------------------------------
+# C3 — Repeated time is allowed (not an inconsistency error)
+# -------------------------------------------------------------------
+
+
+def test_c3_repeated_time_allowed_within_unit():
+    """Same synthesis, Day 0/1/3, treatment and batch consistent.
+    Time variation must NOT produce unit-consistency errors."""
+    df = pd.DataFrame({
+        "synthesis_id": ["S1", "S1", "S1", "S2", "S2", "S2"],
+        "treatment": ["Control", "Control", "Control", "Drug", "Drug", "Drug"],
+        "batch": ["B1", "B1", "B1", "B2", "B2", "B2"],
+        "time_point": [0, 1, 3, 0, 1, 3],
+        "BET": [900, 905, 910, 800, 802, 808],
+    })
+    result = check_batch_confounding(
+        df,
+        treatment_column="treatment",
+        batch_column="batch",
+        synthesis_column="synthesis_id",
+    )
+    # No consistency errors
+    codes = _codes(result["issues"])
+    assert "INCONSISTENT_FACTOR_WITHIN_EXPERIMENTAL_UNIT" not in codes
+    assert "INCONSISTENT_NUISANCE_WITHIN_EXPERIMENTAL_UNIT" not in codes
+    # Consistency is valid
+    assert result["experimental_unit_consistency"]["valid"] is True
+
+
+def test_c3_time_variation_with_explicit_obs_level():
+    """Explicit observation_level_columns marks time as allowed."""
+    df = pd.DataFrame({
+        "synthesis_id": ["S1", "S1", "S1"],
+        "treatment": ["Control", "Control", "Control"],
+        "day": [0, 1, 3],
+        "score": [10, 12, 15],
+    })
+    result = check_batch_confounding(
+        df,
+        treatment_column="treatment",
+        synthesis_column="synthesis_id",
+        observation_level_columns=["day"],
+    )
+    assert result["experimental_unit_consistency"]["valid"] is True
+
+
+# -------------------------------------------------------------------
+# C4 — Technical row duplication: diagnostic vs model tables
+# -------------------------------------------------------------------
+
+
+def test_c4_diagnostic_table_unchanged_by_duplication():
+    """Duplicating technical measurement rows must not change the
+    diagnostic experimental-unit table."""
+    from scistat_skill.batch_check import build_model_observation_table
+
+    base = pd.DataFrame({
+        "synthesis_id": ["S1", "S2", "S3", "S4"],
+        "measurement_id": ["M1", "M2", "M3", "M4"],
+        "treatment": ["Control", "Control", "Drug", "Drug"],
+        "batch": ["B1", "B2", "B1", "B2"],
+        "BET": [100, 105, 200, 203],
+    })
+    tripled = pd.concat([base, base, base], ignore_index=True)
+
+    # Diagnostic cross-tab unchanged
+    r1 = check_batch_confounding(base, synthesis_column="synthesis_id")
+    r2 = check_batch_confounding(tripled, synthesis_column="synthesis_id")
+    assert r1["experimental_unit_count"] == r2["experimental_unit_count"]
+    assert r1["cross_tab"] == r2["cross_tab"]
+    assert r1["observation_count"] == 4
+    assert r2["observation_count"] == 12
+
+    # Model observation table preserves all rows
+    model_base = build_model_observation_table(base, synthesis_column="synthesis_id")
+    model_trip = build_model_observation_table(tripled, synthesis_column="synthesis_id")
+    assert len(model_base) == 4
+    assert len(model_trip) == 12
+    assert "experimental_unit_id" in model_base.columns
+    assert "experimental_unit_id" in model_trip.columns
+    # All original response values preserved
+    assert list(model_trip["BET"]) == list(tripled["BET"])
+
+
+def test_c4_model_table_preserves_observations():
+    """2 experimental units × 3 measurements → model table = 6 rows."""
+    from scistat_skill.batch_check import build_model_observation_table
+
+    df = pd.DataFrame({
+        "synthesis_id": ["S1", "S1", "S1", "S2", "S2", "S2"],
+        "measurement_id": ["M1", "M2", "M3", "M4", "M5", "M6"],
+        "treatment": ["A", "A", "A", "B", "B", "B"],
+        "batch": ["B1", "B1", "B1", "B2", "B2", "B2"],
+        "BET": [100, 105, 98, 200, 203, 199],
+    })
+    # Diagnostic table = 2 rows
+    diag = check_batch_confounding(df, synthesis_column="synthesis_id")
+    assert diag["experimental_unit_count"] == 2
+
+    # Model observation table = 6 rows (all measurements preserved)
+    model = build_model_observation_table(df, synthesis_column="synthesis_id")
+    assert len(model) == 6
+    assert set(model["experimental_unit_id"].unique()) == {"S1", "S2"}
+    # All BET values intact
+    assert list(model["BET"]) == [100, 105, 98, 200, 203, 199]
+
+
+# -------------------------------------------------------------------
+# C5 — Independence status propagation
+# -------------------------------------------------------------------
+
+
+def test_c5_independence_needs_confirmation_preserved():
+    """hierarchy status needs_confirmation → batch-check must keep it."""
+    df = pd.DataFrame({
+        "synthesis_id": ["S1", "S2"],
+        "treatment": ["A", "B"],
+        "batch": ["B1", "B2"],
+    })
+    result = check_batch_confounding(
+        df,
+        treatment_column="treatment",
+        batch_column="batch",
+        synthesis_column="synthesis_id",
+        independence_status="needs_confirmation",
+    )
+    assert result["independence_status"] == "needs_confirmation"
+    assert result["independence_status_source"] == "explicit"
+
+
+def test_c5_independence_default_is_inferred():
+    """Without explicit status, default is assumed with inferred_default source."""
+    df = pd.DataFrame({
+        "synthesis_id": ["S1", "S2"],
+        "treatment": ["A", "B"],
+        "batch": ["B1", "B2"],
+    })
+    result = check_batch_confounding(df, synthesis_column="synthesis_id")
+    assert result["independence_status"] == "assumed"
+    assert result["independence_status_source"] == "inferred_default"
+
+
+def test_c5_independence_confirmed_propagated():
+    """Explicit confirmed status is preserved."""
+    df = pd.DataFrame({
+        "synthesis_id": ["S1", "S2"],
+        "treatment": ["A", "B"],
+        "batch": ["B1", "B2"],
+    })
+    result = check_batch_confounding(
+        df,
+        synthesis_column="synthesis_id",
+        independence_status="confirmed",
+    )
+    assert result["independence_status"] == "confirmed"
+    assert result["independence_status_source"] == "explicit"
+
+
+def test_c5_operator_diagnostics_inherit_independence():
+    """Operator diagnostics must inherit the same independence status."""
+    df = pd.DataFrame({
+        "synthesis_id": ["S1", "S2", "S3", "S4"],
+        "treatment": ["A", "A", "B", "B"],
+        "batch": ["B1", "B2", "B1", "B2"],
+        "operator": ["Alice", "Alice", "Bob", "Bob"],
+    })
+    result = check_batch_confounding(
+        df,
+        synthesis_column="synthesis_id",
+        operator_column="operator",
+        independence_status="needs_confirmation",
+    )
+    assert result["independence_status"] == "needs_confirmation"
+    op = result.get("operator_diagnostics")
+    assert op is not None
+    assert op["independence_status"] == "needs_confirmation"
+    assert op["independence_status_source"] == "explicit"
+
+
+# -------------------------------------------------------------------
+# C6 — Observation table preservation
+# -------------------------------------------------------------------
+
+
+def test_c6_observation_count_reflects_all_rows():
+    """observation_count should equal the total input DataFrame rows."""
+    df = pd.DataFrame({
+        "synthesis_id": ["S1", "S1", "S1", "S2", "S2"],
+        "measurement_id": ["M1", "M2", "M3", "M4", "M5"],
+        "treatment": ["A", "A", "A", "B", "B"],
+        "batch": ["B1", "B1", "B1", "B2", "B2"],
+    })
+    result = check_batch_confounding(df, synthesis_column="synthesis_id")
+    assert result["observation_count"] == 5
+    # experimental_unit_count is deduplicated
+    assert result["experimental_unit_count"] == 2
+
+
+def test_c6_experimental_unit_count_semantics():
+    """experimental_unit_count is cluster count, NOT effective n for fixed effects.
+    This test ensures the field name and semantics are consistent."""
+    df = pd.DataFrame({
+        "synthesis_id": [f"S{i}" for i in range(6)],
+        "treatment": ["A", "A", "A", "B", "B", "B"],
+        "batch": ["B1", "B1", "B2", "B2", "B3", "B3"],
+    })
+    result = check_batch_confounding(df, synthesis_column="synthesis_id")
+    # 6 independent clusters
+    assert result["experimental_unit_count"] == 6
+    # observation_count is also 6 (no technical replicates in this data)
+    assert result["observation_count"] == 6
+    # The key semantic check: experimental_unit_count is present and counts clusters
+    assert isinstance(result["experimental_unit_count"], int)
+    assert result["experimental_unit_count"] > 0
+
+
+# ===================================================================
+# Phase 2.1 — build_model_observation_table edge cases
+# ===================================================================
+
+
+def test_model_observation_table_no_synthesis_column():
+    """Without synthesis or eu column, falls back to row index."""
+    from scistat_skill.batch_check import build_model_observation_table
+
+    df = pd.DataFrame({
+        "treatment": ["A", "B", "A"],
+        "BET": [100, 200, 150],
+    })
+    model = build_model_observation_table(df)
+    assert len(model) == 3
+    assert "experimental_unit_id" in model.columns
+    assert list(model["experimental_unit_id"]) == ["row_0", "row_1", "row_2"]
+
+
+def test_model_observation_table_with_explicit_eu():
+    """Explicit experimental_unit_column is preserved as experimental_unit_id."""
+    from scistat_skill.batch_check import build_model_observation_table
+
+    df = pd.DataFrame({
+        "unit": ["U1", "U1", "U2"],
+        "BET": [100, 105, 200],
+    })
+    model = build_model_observation_table(df, experimental_unit_column="unit")
+    assert list(model["experimental_unit_id"]) == ["U1", "U1", "U2"]

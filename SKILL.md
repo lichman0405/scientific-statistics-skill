@@ -146,6 +146,18 @@ confounded design.
 technical measurements. 2 syntheses × 10 measurements = 2 units in the
 cross-tab.
 
+Propagate independence status from hierarchy:
+```bash
+python scripts/scistat.py batch-check data.csv \
+  --treatment treatment --batch batch_id --synthesis synthesis_id \
+  --independence-status needs_confirmation
+```
+
+**Diagnostic vs model observation tables**: The diagnostic experimental-unit
+table is for confounding detection only. For Phase 3+ mixed-effects fitting,
+use `build_model_observation_table()` which preserves all observation rows
+with experimental-unit grouping intact.
+
 ### Step 3 — State the scientific question
 
 Map the request to one of the v0.1 question types:

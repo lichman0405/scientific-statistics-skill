@@ -40,6 +40,20 @@
 - Updated reference docs: 01-experimental-unit.md (batch/confounding section), 13-mof-profile.md (MOF diagnostic scenarios), 14-safety-guardrails.md (batch guardrails #16-#20), SKILL.md (Step 2b + CLI examples + completion checks).
 - All 104 tests (17 v0.1 + 42 hierarchy + 45 batch-check) passing.
 
+### Phase 2.1 — Mixed-Model Readiness Correction
+
+- **Fixed `experimental_unit_count` semantics**: now documented as "number of independent experimental units / clusters" — NOT "effective sample size for fixed effects." Mixed-effects fixed-effect precision depends on the full observation structure and covariance model.
+- **Separated diagnostic table from model observation table**: `_build_experimental_unit_table()` for diagnostics only. Added `build_model_observation_table()` to preserve all observation rows with `experimental_unit_id` for Phase 3+ model fitting.
+- **Added unit-level consistency validation**: factor and nuisance values are validated within each experimental unit before deduplication. `INCONSISTENT_FACTOR_WITHIN_EXPERIMENTAL_UNIT` and `INCONSISTENT_NUISANCE_WITHIN_EXPERIMENTAL_UNIT` are blocking errors. No silent first/last/mode resolution.
+- **Observation-level variables allowed**: `time_point`, `cycle`, `measurement_id` are auto-detected and excluded from consistency checks. Explicit `observation_level_columns` parameter for custom columns.
+- **Independence status propagated**: batch-check now accepts `independence_status` parameter. Output carries `independence_status_source` (`"explicit"` or `"inferred_default"`). `needs_confirmation` is never overridden.
+- **Removed `<3 per factor level` as mixed-model gate**: small-cluster diagnostics deferred to Phase 3.
+- **Phase 3 interface corrected**: design diagnostics (confounding, identifiability, experimental_unit_count, independence_status) + observation-level model data (all rows with experimental_unit_id) — no "deduplicated DataFrame for model fitting."
+- Added `--independence-status` CLI argument.
+- Added 15 Phase 2.1 correction tests (C1-C6 + model table edge cases).
+- Updated reference docs: 01-experimental-unit.md (diagnostic vs model tables, consistency, independence propagation, eu_count semantics), 14-safety-guardrails.md (guardrails #21-#23).
+- All 119 tests (17 v0.1 + 42 hierarchy + 60 batch-check) passing.
+
 ## 0.1.0 — Initial usable release
 
 - Added portable `SKILL.md` workflow and statistical guardrails.

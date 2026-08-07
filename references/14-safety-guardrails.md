@@ -22,3 +22,6 @@ Treat these as release-blocking mistakes.
 18. Using observation-level data (including technical replicates) to build treatment × batch cross-tabulations instead of experimental-unit-level data.
 19. Automatically applying batch correction (ComBat, normalization, residualisation) without first confirming the design supports separating treatment from batch.
 20. Interpreting `NO_APPARENT_TREATMENT_BATCH_CONFOUNDING` as proof of no batch effect — it only means the current design does not show obvious structural confounding.
+21. Silently deduplicating technical replicates and using the result as a mixed-model fitting dataset — diagnostic deduplication and model observation tables serve different purposes.
+22. Taking the first/last/mode value when factor or nuisance varies within an experimental unit — this is a data integrity error that requires blocking, not silent resolution.
+23. Treating `experimental_unit_count` as the effective sample size for fixed effects in mixed models — mixed-effects precision depends on the full observation structure and covariance model, not just the cluster count.

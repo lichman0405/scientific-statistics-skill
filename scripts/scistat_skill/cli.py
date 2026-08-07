@@ -80,6 +80,7 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--nuisance", default=None, dest="nuisance_col")
     sp.add_argument("--factor-label", default=None)
     sp.add_argument("--nuisance-label", default=None)
+    sp.add_argument("--independence-status", default=None, dest="independence_status")
 
     sp = sub.add_parser("hierarchy")
     add_input(sp)
@@ -146,6 +147,7 @@ def _handle_batch_check(args) -> dict:
         factor_column=args.factor_col,
         nuisance=args.nuisance_label,
         nuisance_column=args.nuisance_col,
+        independence_status=args.independence_status,
     )
 
 
