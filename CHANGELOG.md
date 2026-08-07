@@ -1,6 +1,26 @@
 # Changelog
 
-## Unreleased — v0.2 Phase 1 + Phase 1.1 + Phase 2 + Phase 2.1 + Phase 3
+## Unreleased — v0.2 Phase 1 + Phase 1.1 + Phase 2 + Phase 2.1 + Phase 3 + Phase 3.1
+
+### Phase 3.1 — Mixed-Model Statistical Correctness Correction
+
+- **Design matrix rank deficiency detection**: `_check_design_matrix_rank()` builds the actual expanded design matrix via `patsy.dmatrix`, computes SVD rank with relative tolerance (Golub & Van Loan style) based on `machine_epsilon × max_singular_value`, and returns rank + normalized eigenvalues. A rank-deficient design blocks fitting with `FIXED_EFFECT_DESIGN_RANK_DEFICIENT` (blocking).
+- **Pairwise correlation downgraded to heuristic**: `FIXED_EFFECT_COLLINEARITY` renamed to `HIGH_PAIRWISE_FIXED_EFFECT_CORRELATION` with explicit language that it is a correlation heuristic only — actual design-matrix rank deficiency is checked independently on the expanded design matrix after categorical encoding and intercept construction.
+- **Categorical reference provenance**: `_extract_categorical_provenance()` extracts Treatment contrast reference levels from patsy's `design_info.term_codings`. Output included in `fixed_effects.categorical_provenance`.
+- **z-inference correction**: Fixed-effect inference uses asymptotic normal (z) approximation, not finite-sample t-distribution. Output uses `statistic` (not `t_value`), `statistic_type: "z"`, `p_value_method: "asymptotic_normal"`. CI computed as `estimate ± z_crit × SE`.
+- **Fixed-effect confidence intervals**: Each term now includes `ci_lower`, `ci_upper`, `confidence_level`. CI midpoint matches estimate within floating-point tolerance.
+- **Scale-aware convergence diagnostics**: Singularity detection uses eigenvalue ratios (min/max), normalized eigenvalues, and condition numbers — not absolute eigenvalue thresholds. Three named tolerance constants: `_RE_SINGULAR_EIG_RATIO` (1e-8), `_RE_NEAR_SINGULAR_CONDITION` (1e6), `_RE_VARIANCE_BOUNDARY_RATIO` (1e-4).
+- **Three distinct boundary diagnostics**: `has_boundary_variance` (near-zero variance component, ratio < 1e-4), `has_boundary_correlation` (near-perfect random-effect correlation, |corr| > 0.999), `is_singular` (covariance structure near-singular). Each independently reported.
+- **REML AIC/BIC null handling**: Under REML, `fit_summary.aic` and `fit_summary.bic` are `null` (JSON `None`). `information_criteria_status` is `"not_applicable_under_reml"`. Under ML, normal AIC/BIC with `information_criteria_status: "ml_based"`.
+- **Failed synthesis exclusion classification**: `_classify_exclusions()` classifies excluded units by status: FAILED, NO_PRODUCT, AMORPHOUS, WRONG_PHASE. Reported in `EXCLUDED_FAILED_SYNTHESES.exclusion_reasons`.
+- **Small-group warning language**: `TOO_FEW_GROUPS_FOR_RANDOM_EFFECTS` message explicitly says "conservative heuristic warning, not a mathematical validity threshold."
+- **Unit-rescaling invariance**: Response scaling does not change singularity classification; predictor scaling does not change structural singularity classification. Verified by S1 and S2 tests.
+- **JSON strictness**: `_sanitize_json_value()` recursively replaces NaN/Infinity with None throughout output contract. All output is `json.dumps`-safe.
+- **Likelihood provenance**: `fit_meta` includes `likelihood_type` (`"restricted_maximum_likelihood"` or `"maximum_likelihood"`), `estimation_method`, `likelihood_method`.
+- Added `--status-column` and `--confidence-level` CLI arguments.
+- Added 27 new/revised Phase 3.1 tests: C-M1 (exact linear dependence), C-M2 (categorical dummy trap), C-M3 (interaction rank deficiency), C-M4 (high corr but full rank), C-M5 (REML no NaN), C-M6 (z not t), C-M7 (categorical provenance), C-M8/S1 (response-unit scaling), C-M9/S2 (predictor-unit scaling), REML AIC/BIC null, CI structure/midpoint, JSON strictness, likelihood provenance, boundary diagnostics, small-group warning language.
+- Updated reference docs: SKILL.md (Phase 3.1 details in Step 9), CHANGELOG.md (this entry), 14-safety-guardrails.md (guardrails #31-#36).
+- All 71 mixed-model tests passing. Total test count: 190 (17 v0.1 + 42 hierarchy + 60 batch-check + 71 mixed).
 
 ### Phase 3 — Linear Mixed-Effects Models
 

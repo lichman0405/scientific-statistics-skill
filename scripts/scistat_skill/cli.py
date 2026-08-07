@@ -94,6 +94,8 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--independence-status", default="assumed", dest="independence_status", choices=["confirmed", "assumed", "needs_confirmation"])
     sp.add_argument("--random-slope", default=None, dest="random_slope", help="Single random-slope column")
     sp.add_argument("--synthesis", default=None, dest="synthesis_column", help="Experimental unit column for build_model_observation_table")
+    sp.add_argument("--status-column", default=None, dest="status_column", help="Column with synthesis status for exclusion classification")
+    sp.add_argument("--confidence-level", type=float, default=0.95, dest="confidence_level", help="Confidence level for fixed-effect CIs (default: 0.95)")
     sp.add_argument("--validate-only", action="store_true", dest="validate_only", help="Only validate, do not fit")
     sp.add_argument("--compare", action="store_true", help="Compare nested models (requires --reduced-fixed-effects)")
     sp.add_argument("--reduced-fixed-effects", nargs="*", default=None, dest="reduced_fixed_effects", help="Reduced fixed effects for nested comparison")
@@ -186,6 +188,7 @@ def _handle_mixed(args) -> dict:
             grouping=args.grouping,
             independence_status=args.independence_status,
             random_slope=args.random_slope,
+            status_column=getattr(args, "status_column", None),
         )
 
     if args.compare:
@@ -214,6 +217,8 @@ def _handle_mixed(args) -> dict:
         formula=args.formula,
         independence_status=args.independence_status,
         random_slope=args.random_slope,
+        status_column=getattr(args, "status_column", None),
+        confidence_level=getattr(args, "confidence_level", 0.95),
     )
 
 

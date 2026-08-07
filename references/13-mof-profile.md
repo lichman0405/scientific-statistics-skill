@@ -228,6 +228,25 @@ dropped.
 
 - Failed syntheses must be tracked in `excluded_synthesis_ids`
 - Singular fit → simplify random effects before interpretation
-- Fewer than 5 batches → unstable variance estimates (warning)
+- Fewer than 5 batches → unstable variance estimates (warning, heuristic only)
 - `independence_status = "needs_confirmation"` → blocked
 - Never interpret BLUPs as "true batch effects" without shrinkage caveat
+
+### Phase 3.1 corrections for MOF analysis
+
+- **Design matrix rank**: Always checked on the actual expanded design matrix (after
+  categorical encoding + intercept), not on raw input columns. A rank-deficient
+  design blocks fitting — e.g., if you accidentally include `temperature_K` and
+  `temperature_C` which are perfectly collinear, this is caught.
+- **z-inference**: Fixed-effect p-values and CIs use asymptotic normal (z)
+  approximation, not t-distribution. For MOF data with small group counts,
+  this means CIs may be slightly narrower than a corresponding t-based CI —
+  report with appropriate caution.
+- **REML AIC/BIC**: Under REML (the default), AIC and BIC are `null`. Only ML
+  fits produce information criteria. This is critical for model selection in
+  MOF studies: always compare models via ML, not REML.
+- **Scale-aware diagnostics**: Singularity classification does not depend on
+  response units — changing BET from m²/g to cm²/g does not change whether a
+  model is flagged as singular.
+- **JSON strictness**: All NaN/Infinity values are replaced with `null`. MOF
+  data with extreme values will not crash downstream JSON consumers.

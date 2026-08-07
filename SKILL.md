@@ -300,15 +300,24 @@ python scripts/scistat.py mixed data.csv --response BET \
 # Use ML instead of REML
 python scripts/scistat.py mixed data.csv --response BET \
   --fixed-effects treatment --random-effects 1 --no-reml
+
+# Exclude failed syntheses via status column
+python scripts/scistat.py mixed data.csv --response BET \
+  --fixed-effects treatment --random-effects 1 \
+  --status-column synthesis_status
+
+# Adjust confidence level for fixed-effect CIs
+python scripts/scistat.py mixed data.csv --response BET \
+  --fixed-effects treatment --random-effects 1 --confidence-level 0.99
 ```
 
 This produces:
-- `validation`: pre-fit gates (response, grouping, fixed effects, independence)
-- `fit_meta`: optimizer used, REML/ML, fallback sequence
-- `fixed_effects`: estimates, SE, t-values, p-values for each fixed effect
+- `validation`: pre-fit gates (response, grouping, fixed effects, independence, status-based exclusion classification)
+- `fit_meta`: optimizer used, REML/ML, likelihood type, design matrix rank, confidence level
+- `fixed_effects`: estimates, SE, z-statistics (asymptotic normal, not t), p-values, confidence intervals (ci_lower/ci_upper), categorical reference provenance for each term
 - `random_effects`: variance components, BLUPs, covariance matrix
-- `fit_summary`: log-likelihood, AIC, BIC, n obs, n groups
-- `convergence`: converged/singular/boundary diagnostics
+- `fit_summary`: log-likelihood, AIC/BIC (null under REML with status "not_applicable_under_reml"), n obs, n groups
+- `convergence`: converged/singular/boundary diagnostics (scale-aware: eigenvalue ratios, condition numbers, three distinct boundary types)
 - `issues`: warnings and errors
 
 **Hard rules for mixed models**:
@@ -318,11 +327,24 @@ This produces:
 2. Model comparison uses ML, not REML — REML likelihoods are not comparable
    across models with different fixed effects.
 3. Failed experiments must be explicitly listed via `excluded_synthesis_ids`,
-   never silently dropped.
+   never silently dropped. Exclusion reasons are classified: FAILED, NO_PRODUCT,
+   AMORPHOUS, WRONG_PHASE.
 4. Random-effect variance estimates must be positive; zero or near-zero
    variance components indicate over-parameterisation.
 5. Singular-fit warnings require model simplification (e.g., removing
-   random-slope terms).
+   random-slope terms). Three distinct boundary diagnostics are reported:
+   near-zero variance component, near-perfect random-effect correlation, and
+   singular covariance structure.
+6. Design matrix rank is checked on the actual expanded design matrix (after
+   categorical encoding and intercept construction) via SVD with relative
+   tolerance. Rank-deficient designs block fitting. Pairwise correlation is
+   a separate heuristic warning only.
+7. Fixed-effect inference uses asymptotic normal (z) approximation, not
+   finite-sample t-distribution. CIs are symmetric: estimate ± z_crit × SE.
+8. AIC/BIC from REML fits are `null` in JSON output. Only ML-based fits
+   produce valid information criteria.
+9. All numerical outputs are JSON-strict: NaN and Infinity are replaced
+   with `null` throughout the output contract.
 
 **Explicitly outside Phase 3**: GLMM, repeated-measures ANOVA, ICC,
 Bland-Altman, DOE, Bayesian optimization, multiple crossed random effects,

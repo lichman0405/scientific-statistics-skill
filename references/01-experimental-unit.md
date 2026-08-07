@@ -232,15 +232,22 @@ Mixed models use observation-level data from `build_model_observation_table()`,
 never diagnostic deduplicated tables. Every technical replicate, repeated
 measure, and observation row is preserved with its experimental-unit grouping.
 
-### Output contract
+### Output contract (Phase 3.1)
 
 See `scripts/scistat_skill/mixed.py` for the complete output contract:
-- `validation`: pre-fit gate results
-- `fit_meta`: optimizer provenance, REML/ML
-- `fixed_effects`: estimates, SE, t-values, p-values
+- `validation`: pre-fit gate results, status-based exclusion classification
+- `fit_meta`: optimizer provenance, REML/ML, likelihood type, design matrix rank, confidence level
+- `fixed_effects`: estimates, SE, z-statistics (asymptotic normal), p-values, confidence intervals, categorical reference provenance
 - `random_effects`: variance components, BLUPs
-- `fit_summary`: log-likelihood, AIC, BIC
-- `convergence`: convergence status, singularity, boundary diagnostics
+- `fit_summary`: log-likelihood, AIC/BIC (null under REML with status), estimation method
+- `convergence`: convergence status, scale-aware singularity (eigenvalue ratios), three distinct boundary diagnostics
+
+Key Phase 3.1 corrections:
+- Design matrix rank checked on actual expanded design matrix via SVD, not pairwise correlation
+- Fixed-effect inference uses asymptotic normal (z), not t-distribution
+- REML AIC/BIC are null in JSON output
+- Scale-aware convergence diagnostics (eigenvalue ratios, not absolute thresholds)
+- All NaN/Infinity sanitized to null for strict JSON compliance
 
 ## Stop conditions
 
