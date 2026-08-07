@@ -14,3 +14,6 @@ Treat these as release-blocking mistakes.
 10. Claiming causal effects from correlation/ordinary observational OLS.
 11. Running an unsupported advanced method by inventing an implementation in prose.
 12. Hiding batch/treatment confounding.
+13. Treating observation count as independent sample size when hierarchy module reports `experimental_unit_count != total_observations`.
+14. Ignoring `observation_role` — treating `technical_replicate`, `repeated_measure`, or `sub_observation` rows as independent.
+15. Accepting `independence_status = "assumed"` without confirming with experimental design when `needs_experimental_unit_confirmation: true`.

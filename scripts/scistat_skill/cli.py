@@ -73,7 +73,8 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--synthesis-column")
     sp.add_argument("--sample-column")
     sp.add_argument("--measurement-column")
-    sp.add_argument("--replicate-type-column")
+    sp.add_argument("--observation-role-column")
+    sp.add_argument("--replicate-type-column")  # deprecated, mapped to observation_role
     sp.add_argument("--batch-column")
     sp.add_argument("--operator-column")
     sp.add_argument("--instrument-column")
@@ -104,6 +105,7 @@ def _handle_hierarchy(args) -> dict:
         synthesis_column=args.synthesis_column,
         sample_column=args.sample_column,
         measurement_column=args.measurement_column,
+        observation_role_column=args.observation_role_column,
         replicate_type_column=args.replicate_type_column,
         batch_column=args.batch_column,
         operator_column=args.operator_column,

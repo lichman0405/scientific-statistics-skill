@@ -80,6 +80,21 @@ For data conventions, read [references/02-data-contract.md](references/02-data-c
 
 Before any p-value, determine what one independent observation represents.
 
+**v0.2 hierarchy module** — Run the deterministic hierarchy validator first:
+
+```bash
+python scripts/scistat.py hierarchy DATA_FILE --output hierarchy.json
+```
+
+This produces:
+- `experimental_unit_count` and `experimental_unit_level`
+- `observation_role_distribution` (experimental_unit, technical_replicate, repeated_measure, sub_observation, unknown)
+- `independence_status` (confirmed, assumed, needs_confirmation)
+- warnings such as `TECHNICAL_REPLICATES_NOT_INDEPENDENT`, `NEEDS_INDEPENDENCE_CONFIRMATION`
+
+**Key semantic**: observation count ≠ independent sample size.
+2 synthesis batches × 3 BET measurements = 2 experimental units + 6 technical replicates.
+
 For MOF/materials data, explicitly determine whether rows represent:
 
 - independent synthesis batches;
@@ -132,6 +147,10 @@ Use [schemas/analysis-plan.schema.json](schemas/analysis-plan.schema.json) when 
 Examples:
 
 ```bash
+# Hierarchy validation (v0.2)
+python scripts/scistat.py hierarchy data.csv --output hierarchy.json
+python scripts/scistat.py hierarchy data.csv --synthesis-column synth_id --time-column day --cycle-column adsorption_cycle
+
 # Descriptive statistics
 python scripts/scistat.py describe data.xlsx --columns BET yield --group treatment
 

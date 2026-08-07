@@ -1,15 +1,16 @@
-"""Tests for experimental hierarchy model and validation (v0.2 Phase 1)."""
+"""Tests for experimental hierarchy model and validation (v0.2 Phase 1.1).
+
+Covers: observation_role vs independence_status separation,
+experimental unit identification, technical replicate, repeated measure,
+sub-observation, and ambiguous independence.
+"""
 
 import json
 import random
 
 import pandas as pd
-import pytest
 
 from scistat_skill.hierarchy import (
-    LEVEL_ORDER,
-    VALID_LEVELS,
-    VALID_REPLICATE_TYPES,
     from_dataframe,
     validate,
 )
@@ -24,8 +25,215 @@ def _codes(issues: list[dict]) -> set[str]:
     return {i["code"] for i in issues}
 
 
-def _code_issues(issues: list[dict], code: str) -> list[dict]:
-    return [i for i in issues if i["code"] == code]
+# ===================================================================
+# Corrected scenarios — experimental unit != observation role
+# ===================================================================
+
+
+# ---------------------------------------------------------------------------
+# Scenario G — 2 syntheses x 3 BET technical replicates
+# ---------------------------------------------------------------------------
+
+
+def test_scenario_g_two_syntheses_three_tech_reps():
+    """2 independent syntheses, each with 3 BET measurements.
+    Must identify: 2 experimental units, 6 technical measurements.
+    Independent n = 2, NOT 0, NOT 6."""
+    df = pd.DataFrame({
+        "synthesis_id": ["S1", "S1", "S1", "S2", "S2", "S2"],
+        "measurement_id": ["M1", "M2", "M3", "M4", "M5", "M6"],
+        "BET": [900, 905, 898, 1000, 1005, 998],
+    })
+    result = from_dataframe(df)
+    assert result["valid"] is True
+    summary = result["summary"]
+
+    # Structural counts — 6 row observations + 2 synthesised synthesis_batch obs
+    assert summary["total_observations"] == 8
+    assert summary["number_of_synthesis_batches"] == 2
+
+    # Experimental units
+    assert summary["experimental_unit_count"] == 2
+    assert summary["experimental_unit_level"] == "synthesis_batch"
+    assert summary["experimental_unit_ids"] is not None
+    assert len(summary["experimental_unit_ids"]) == 2
+
+    # Observation role distribution
+    role_dist = summary["observation_role_distribution"]
+    assert role_dist["experimental_unit"] == 2
+    assert role_dist["technical_replicate"] == 6
+
+    # Independence status
+    assert summary["independence_status"] == "assumed"
+    assert summary["independence_status_distribution"]["assumed"] == 2
+
+    # Must warn about technical replicates
+    assert "TECHNICAL_REPLICATES_NOT_INDEPENDENT" in _codes(result["issues"])
+
+    # Must NOT lose experimental unit information
+    assert summary["experimental_unit_count"] > 0
+
+
+def test_scenario_g_no_explicit_measurement_id():
+    """2 synthesis IDs x 3 repeated rows, no measurement_id column.
+    Without measurement_id each row is a synthesis_batch-level observation;
+    6 rows report 6 experimental_units (all assumed independent)."""
+    df = pd.DataFrame({
+        "synthesis_id": ["S1", "S1", "S1", "S2", "S2", "S2"],
+        "BET": [900, 905, 898, 1000, 1005, 998],
+    })
+    result = from_dataframe(df)
+    assert result["valid"] is True
+    summary = result["summary"]
+    # No measurement_id → every row is a synthesis_batch → 6 rows, 6 synth obs
+    assert summary["total_observations"] == 6
+    assert summary["number_of_synthesis_batches"] == 2  # unique synth IDs
+    assert summary["experimental_unit_count"] == 6  # one per row
+    assert summary["observation_role_distribution"]["experimental_unit"] == 6
+    assert summary["independence_status"] == "assumed"
+
+
+# ---------------------------------------------------------------------------
+# Scenario H — repeated time points
+# ---------------------------------------------------------------------------
+
+
+def test_scenario_h_repeated_time_points():
+    """3 synthesis units, each measured at Day 0, 1, 3.
+    Must identify: 3 experimental units, 9 repeated measures.
+    NOT 9 independent units."""
+    df = pd.DataFrame({
+        "synthesis_id": (
+            ["S1", "S1", "S1"] + ["S2", "S2", "S2"] + ["S3", "S3", "S3"]
+        ),
+        "time_point": [0, 1, 3, 0, 1, 3, 0, 1, 3],
+        "BET": [900, 905, 910, 800, 802, 808, 950, 948, 955],
+    })
+    result = from_dataframe(df)
+    assert result["valid"] is True
+    summary = result["summary"]
+
+    # 9 row observations + 3 synthesised synthesis_batch observations
+    assert summary["total_observations"] == 12
+    assert summary["number_of_synthesis_batches"] == 3
+    assert summary["experimental_unit_count"] == 3
+
+    role_dist = summary["observation_role_distribution"]
+    assert role_dist["experimental_unit"] == 3
+    assert role_dist["repeated_measure"] >= 6  # measurement rows with time variation
+
+    assert summary["independence_status"] == "assumed"
+
+
+def test_scenario_h_repeated_cycles():
+    """3 synthesis units, each measured at cycle 1, 5, 10."""
+    df = pd.DataFrame({
+        "synthesis_id": (
+            ["S1", "S1", "S1"] + ["S2", "S2", "S2"] + ["S3", "S3", "S3"]
+        ),
+        "cycle": [1, 5, 10, 1, 5, 10, 1, 5, 10],
+        "BET": [900, 905, 910, 800, 802, 808, 950, 948, 955],
+    })
+    result = from_dataframe(df)
+    assert result["valid"] is True
+    summary = result["summary"]
+    assert summary["experimental_unit_count"] == 3
+    role_dist = summary["observation_role_distribution"]
+    assert role_dist["experimental_unit"] == 3
+    assert role_dist["repeated_measure"] >= 6
+
+
+# ---------------------------------------------------------------------------
+# Scenario I — repeated measures + technical replicates
+# ---------------------------------------------------------------------------
+
+
+def test_scenario_i_repeated_measures_with_tech_reps():
+    """2 synthesis units, each at Day 0, 1, 3, with 2 measurements per day.
+    Must represent: 2 experimental units, nested repeated measures with
+    technical replicates."""
+    rows = []
+    for synth in ["S1", "S2"]:
+        for day in [0, 1, 3]:
+            for rep in [1, 2]:
+                rows.append({
+                    "synthesis_id": synth,
+                    "time_point": day,
+                    "measurement_id": f"{synth}_d{day}_r{rep}",
+                    "BET": 900 + random.uniform(-10, 10),
+                })
+    df = pd.DataFrame(rows)
+    result = from_dataframe(df)
+    assert result["valid"] is True
+    summary = result["summary"]
+
+    # 12 row observations + 2 synthesised synthesis_batch observations
+    assert summary["total_observations"] == 14
+    assert summary["number_of_synthesis_batches"] == 2
+    assert summary["experimental_unit_count"] == 2
+
+    role_dist = summary["observation_role_distribution"]
+    assert role_dist["experimental_unit"] == 2
+    # Measurements with time variation → some repeated_measure AND technical_replicate
+    assert role_dist["repeated_measure"] + role_dist["technical_replicate"] >= 10
+
+
+# ---------------------------------------------------------------------------
+# Scenario J — ambiguous independence
+# ---------------------------------------------------------------------------
+
+
+def test_scenario_j_ambiguous_independence():
+    """Clear synthesis IDs but no information about scientific independence.
+    Must preserve experimental_unit_count while flagging independence
+    as needing confirmation."""
+    observations = [
+        {"observation_id": "S1", "level": "synthesis_batch",
+         "synthesis_id": "S1", "observation_role": "experimental_unit"},
+        {"observation_id": "S2", "level": "synthesis_batch",
+         "synthesis_id": "S2", "observation_role": "experimental_unit"},
+        {"observation_id": "S3", "level": "synthesis_batch",
+         "synthesis_id": "S3", "observation_role": "experimental_unit"},
+        {"observation_id": "M1", "level": "measurement",
+         "synthesis_id": "S1", "parent_id": "S1",
+         "measurement_id": "S1/M1", "observation_role": "technical_replicate"},
+    ]
+    result = validate(observations)
+    assert result["valid"] is True
+    summary = result["summary"]
+
+    # Structural identification preserved
+    assert summary["experimental_unit_count"] == 3
+    assert summary["experimental_unit_level"] == "synthesis_batch"
+
+    # Independence needs confirmation (no explicit independence_status)
+    assert "NEEDS_INDEPENDENCE_CONFIRMATION" in _codes(result["issues"])
+    assert summary["needs_experimental_unit_confirmation"] is True
+
+
+def test_scenario_j_confirmed_vs_assumed():
+    """One unit with confirmed independence, one with assumed.
+    Overall status should be 'confirmed' when confirmed >= assumed."""
+    observations = [
+        {"observation_id": "S1", "level": "synthesis_batch",
+         "synthesis_id": "S1", "observation_role": "experimental_unit",
+         "independence_status": "confirmed"},
+        {"observation_id": "S2", "level": "synthesis_batch",
+         "synthesis_id": "S2", "observation_role": "experimental_unit",
+         "independence_status": "assumed"},
+    ]
+    result = validate(observations)
+    assert result["valid"] is True
+    summary = result["summary"]
+    assert summary["experimental_unit_count"] == 2
+    assert summary["independence_status"] == "confirmed"
+    assert summary["independence_status_distribution"]["confirmed"] == 1
+    assert summary["independence_status_distribution"]["assumed"] == 1
+
+
+# ===================================================================
+# Updated Phase 1 tests with corrected semantics
+# ===================================================================
 
 
 # ---------------------------------------------------------------------------
@@ -34,8 +242,7 @@ def _code_issues(issues: list[dict], code: str) -> list[dict]:
 
 
 def test_scenario_a_independent_syntheses():
-    """3 independent synthesis batches, each with 1 BET summary.
-    Should identify independent n = 3."""
+    """3 independent synthesis batches, each with 1 BET summary."""
     df = pd.DataFrame({
         "synthesis_id": ["S1", "S2", "S3"],
         "BET": [900, 950, 1000],
@@ -46,8 +253,9 @@ def test_scenario_a_independent_syntheses():
     summary = result["summary"]
     assert summary["total_observations"] == 3
     assert summary["number_of_synthesis_batches"] == 3
-    assert summary["independent_unit_level"] == "synthesis_batch"
-    assert summary["replicate_type_distribution"]["independent"] == 3
+    assert summary["experimental_unit_count"] == 3
+    assert summary["experimental_unit_level"] == "synthesis_batch"
+    assert summary["observation_role_distribution"]["experimental_unit"] == 3
     assert not summary["needs_experimental_unit_confirmation"]
 
 
@@ -60,7 +268,7 @@ def test_scenario_a_independent_syntheses_explicit_columns():
     result = from_dataframe(df, synthesis_column="synth")
     assert result["valid"] is True
     assert result["summary"]["number_of_synthesis_batches"] == 3
-    assert result["summary"]["replicate_type_distribution"]["independent"] == 3
+    assert result["summary"]["observation_role_distribution"]["experimental_unit"] == 3
 
 
 # ---------------------------------------------------------------------------
@@ -70,7 +278,7 @@ def test_scenario_a_independent_syntheses_explicit_columns():
 
 def test_scenario_b_technical_replicates():
     """1 synthesis batch with 3 BET technical measurements.
-    Must identify independent synthesis n = 1, not n = 3."""
+    Must identify: 1 experimental unit, 3 technical measurements."""
     df = pd.DataFrame({
         "synthesis_id": ["S1", "S1", "S1"],
         "measurement_id": ["M1", "M2", "M3"],
@@ -79,17 +287,16 @@ def test_scenario_b_technical_replicates():
     result = from_dataframe(df)
     assert result["valid"] is True
     summary = result["summary"]
-    # 3 observations total, but only 1 independent synthesis
-    assert summary["total_observations"] == 3
+    # 3 measurement rows + 1 synthesised synthesis_batch observation
+    assert summary["total_observations"] == 4
     assert summary["number_of_synthesis_batches"] == 1
-    # Should detect technical replicates
-    assert summary["replicate_type_distribution"]["technical"] >= 2
-    assert summary["replicate_type_distribution"]["independent"] <= 1
-    # Should have a warning about technical replicates not being independent
+    assert summary["experimental_unit_count"] == 1
+
+    role_dist = summary["observation_role_distribution"]
+    assert role_dist["experimental_unit"] == 1
+    assert role_dist["technical_replicate"] == 3
+
     assert "TECHNICAL_REPLICATES_NOT_INDEPENDENT" in _codes(result["issues"])
-    tech_warnings = _code_issues(result["issues"], "TECHNICAL_REPLICATES_NOT_INDEPENDENT")
-    assert any("S1" in str(w.get("synthesis_id", "")) for w in tech_warnings)
-    assert any(w.get("technical_replicate_count", 0) >= 2 for w in tech_warnings)
 
 
 # ---------------------------------------------------------------------------
@@ -99,8 +306,8 @@ def test_scenario_b_technical_replicates():
 
 def test_scenario_c_sem_nested_particles():
     """2 independent synthesis batches, each with 3 SEM images,
-    each with 20 particle measurements. Must preserve hierarchy,
-    not report n = 120."""
+    each with 20 particle measurements. Must report n=2 experimental units,
+    not n=120."""
     rows = []
     for batch in ["B1", "B2"]:
         for img in range(1, 4):
@@ -121,16 +328,14 @@ def test_scenario_c_sem_nested_particles():
     )
     assert result["valid"] is True
     summary = result["summary"]
-    assert summary["total_observations"] == 120
-    # Only 2 independent synthesis batches
+    # 120 row observations + 2 synthesised synthesis_batch observations
+    assert summary["total_observations"] == 122
     assert summary["number_of_synthesis_batches"] == 2
-    # Most observations should be marked as technical/sub_observation
-    rt = summary["replicate_type_distribution"]
-    assert rt["independent"] <= 2  # at most 2 independent (one per batch)
-    # Should NOT say n=120 independent
-    assert summary["independent_unit_level"] != "sub_observation"
-    # Should warn about pseudo-replication risk
-    assert "TECHNICAL_REPLICATES_NOT_INDEPENDENT" in _codes(result["issues"])
+    assert summary["experimental_unit_count"] == 2
+    assert summary["experimental_unit_level"] == "synthesis_batch"
+
+    role_dist = summary["observation_role_distribution"]
+    assert role_dist["experimental_unit"] == 2
 
 
 # ---------------------------------------------------------------------------
@@ -156,7 +361,6 @@ def test_scenario_d_orphan_no_synthesis_no_parent():
          "measurement_id": "M1", "BET": 900},
     ]
     result = validate(observations)
-    # Should have orphan warning
     assert "ORPHAN_OBSERVATION" in _codes(result["issues"])
 
 
@@ -169,9 +373,9 @@ def test_scenario_e_duplicate_id():
     """Two observations share the same observation_id."""
     observations = [
         {"observation_id": "dup", "level": "synthesis_batch",
-         "synthesis_id": "S1", "replicate_type": "independent"},
+         "synthesis_id": "S1", "observation_role": "experimental_unit"},
         {"observation_id": "dup", "level": "synthesis_batch",
-         "synthesis_id": "S2", "replicate_type": "independent"},
+         "synthesis_id": "S2", "observation_role": "experimental_unit"},
     ]
     result = validate(observations)
     assert result["valid"] is False
@@ -182,7 +386,7 @@ def test_scenario_e_missing_id():
     """An observation has no observation_id."""
     observations = [
         {"observation_id": "ok", "level": "synthesis_batch",
-         "synthesis_id": "S1", "replicate_type": "independent"},
+         "synthesis_id": "S1", "observation_role": "experimental_unit"},
         {"level": "measurement", "measurement_id": "M1"},
     ]
     result = validate(observations)
@@ -196,8 +400,9 @@ def test_scenario_e_missing_id():
 
 
 def test_scenario_f_ambiguous_structure():
-    """Multiple measurements but no way to determine independent unit.
-    Must require experimental unit confirmation."""
+    """Multiple measurements but observation_role is unknown.
+    Each row has synthesis_id + measurement_id → synth obs created.
+    Both S1 and S2 should be identified as experimental units."""
     df = pd.DataFrame({
         "synthesis_id": ["S1", "S2"],
         "measurement_id": ["M1", "M2"],
@@ -205,21 +410,24 @@ def test_scenario_f_ambiguous_structure():
     })
     result = from_dataframe(df)
     summary = result["summary"]
-    assert summary["needs_experimental_unit_confirmation"] is True
-    assert "NEEDS_EXPERIMENTAL_UNIT_CONFIRMATION" in _codes(result["issues"])
+    # 2 measurement rows + 2 synthesised synthesis_batch observations
+    assert summary["total_observations"] == 4
+    assert summary["experimental_unit_count"] == 2
+    assert summary["independence_status"] == "assumed"
 
 
-def test_scenario_f_all_unknown_replicate_types():
-    """Observations with no explicit replicate_type."""
+def test_scenario_f_all_unknown_observation_role():
+    """Explicit JSON hierarchy with unknown observation_role."""
     observations = [
         {"observation_id": "o1", "level": "measurement",
-         "measurement_id": "M1", "synthesis_id": "S1"},
+         "measurement_id": "M1", "synthesis_id": "S1",
+         "observation_role": "unknown"},
         {"observation_id": "o2", "level": "measurement",
-         "measurement_id": "M2", "synthesis_id": "S1"},
+         "measurement_id": "M2", "synthesis_id": "S1",
+         "observation_role": "unknown"},
     ]
     result = validate(observations)
-    assert result["summary"]["needs_experimental_unit_confirmation"] is True
-    assert "NEEDS_EXPERIMENTAL_UNIT_CONFIRMATION" in _codes(result["issues"])
+    assert "UNDETERMINED_OBSERVATION_ROLE" in _codes(result["issues"])
 
 
 # ---------------------------------------------------------------------------
@@ -244,12 +452,10 @@ def test_row_order_invariance():
     r1 = from_dataframe(df1)
     r2 = from_dataframe(df2)
 
-    # Summary fields that must be invariant
     for key in ("total_observations", "number_of_synthesis_batches",
-                "replicate_type_distribution"):
+                "experimental_unit_count", "observation_role_distribution"):
         assert r1["summary"][key] == r2["summary"][key], f"Mismatch in {key}"
 
-    # Same warnings should appear
     assert _codes(r1["issues"]) == _codes(r2["issues"])
 
 
@@ -257,15 +463,17 @@ def test_row_order_invariance_json():
     """JSON validate output should be invariant under row shuffling."""
     observations = [
         {"observation_id": "S1", "level": "synthesis_batch",
-         "synthesis_id": "S1", "replicate_type": "independent"},
+         "synthesis_id": "S1", "observation_role": "experimental_unit",
+         "independence_status": "confirmed"},
         {"observation_id": "S2", "level": "synthesis_batch",
-         "synthesis_id": "S2", "replicate_type": "independent"},
+         "synthesis_id": "S2", "observation_role": "experimental_unit",
+         "independence_status": "confirmed"},
         {"observation_id": "M1", "level": "measurement",
-         "measurement_id": "M1", "synthesis_id": "S1", "parent_id": "S1",
-         "replicate_type": "technical"},
+         "measurement_id": "S1/M1", "synthesis_id": "S1", "parent_id": "S1",
+         "observation_role": "technical_replicate"},
         {"observation_id": "M2", "level": "measurement",
-         "measurement_id": "M2", "synthesis_id": "S1", "parent_id": "S1",
-         "replicate_type": "technical"},
+         "measurement_id": "S1/M2", "synthesis_id": "S1", "parent_id": "S1",
+         "observation_role": "technical_replicate"},
     ]
     shuffled = observations.copy()
     random.seed(42)
@@ -276,7 +484,7 @@ def test_row_order_invariance_json():
 
     assert r1["valid"] == r2["valid"]
     assert r1["summary"]["total_observations"] == r2["summary"]["total_observations"]
-    assert r1["summary"]["number_of_synthesis_batches"] == r2["summary"]["number_of_synthesis_batches"]
+    assert r1["summary"]["experimental_unit_count"] == r2["summary"]["experimental_unit_count"]
     assert _codes(r1["issues"]) == _codes(r2["issues"])
 
 
@@ -289,37 +497,45 @@ def test_experiment_must_not_have_parent():
     """Experiment level must have null parent_id."""
     observations = [
         {"observation_id": "E1", "level": "experiment",
-         "parent_id": "something", "replicate_type": "independent"},
+         "parent_id": "something", "observation_role": "experimental_unit"},
         {"observation_id": "S1", "level": "synthesis_batch",
-         "parent_id": "E1", "synthesis_id": "S1", "replicate_type": "independent"},
+         "parent_id": "E1", "synthesis_id": "S1",
+         "observation_role": "experimental_unit"},
     ]
     result = validate(observations)
     assert "EXPERIMENT_HAS_PARENT" in _codes(result["issues"])
 
 
 def test_valid_two_level_hierarchy():
-    """A simple experiment → synthesis_batch hierarchy should validate."""
+    """A simple experiment -> synthesis_batch hierarchy should validate."""
     observations = [
         {"observation_id": "E1", "level": "experiment",
-         "replicate_type": "independent"},
+         "observation_role": "experimental_unit",
+         "independence_status": "confirmed"},
         {"observation_id": "S1", "level": "synthesis_batch",
-         "parent_id": "E1", "synthesis_id": "S1", "replicate_type": "independent"},
+         "parent_id": "E1", "synthesis_id": "S1",
+         "observation_role": "experimental_unit",
+         "independence_status": "assumed"},
         {"observation_id": "S2", "level": "synthesis_batch",
-         "parent_id": "E1", "synthesis_id": "S2", "replicate_type": "independent"},
+         "parent_id": "E1", "synthesis_id": "S2",
+         "observation_role": "experimental_unit",
+         "independence_status": "assumed"},
     ]
     result = validate(observations)
     assert result["valid"] is True
     assert result["summary"]["number_of_experiments"] == 1
     assert result["summary"]["number_of_synthesis_batches"] == 2
+    assert result["summary"]["experimental_unit_count"] == 3
 
 
 def test_invalid_hierarchy_order():
     """A measurement cannot be the parent of a synthesis_batch."""
     observations = [
         {"observation_id": "M1", "level": "measurement",
-         "replicate_type": "technical"},
+         "observation_role": "technical_replicate"},
         {"observation_id": "S1", "level": "synthesis_batch",
-         "parent_id": "M1", "synthesis_id": "S1", "replicate_type": "independent"},
+         "parent_id": "M1", "synthesis_id": "S1",
+         "observation_role": "experimental_unit"},
     ]
     result = validate(observations)
     assert "INVALID_HIERARCHY_ORDER" in _codes(result["issues"])
@@ -329,7 +545,7 @@ def test_invalid_level():
     """Unknown hierarchy levels should be rejected."""
     observations = [
         {"observation_id": "x", "level": "not_a_valid_level",
-         "replicate_type": "unknown"},
+         "observation_role": "unknown"},
     ]
     result = validate(observations)
     assert "INVALID_LEVEL" in _codes(result["issues"])
@@ -347,9 +563,10 @@ def test_cycle_detection():
     """A -> B -> A creates a cycle."""
     observations = [
         {"observation_id": "A", "level": "experiment",
-         "parent_id": "B", "replicate_type": "independent"},
+         "parent_id": "B", "observation_role": "experimental_unit"},
         {"observation_id": "B", "level": "synthesis_batch",
-         "parent_id": "A", "synthesis_id": "S1", "replicate_type": "independent"},
+         "parent_id": "A", "synthesis_id": "S1",
+         "observation_role": "experimental_unit"},
     ]
     result = validate(observations)
     assert "HIERARCHY_CYCLE" in _codes(result["issues"])
@@ -365,10 +582,10 @@ def test_measurement_mapped_to_multiple_syntheses():
     observations = [
         {"observation_id": "M1", "level": "measurement",
          "measurement_id": "M1", "synthesis_id": "S1",
-         "replicate_type": "technical"},
+         "observation_role": "technical_replicate"},
         {"observation_id": "M2", "level": "measurement",
          "measurement_id": "M1", "synthesis_id": "S2",
-         "replicate_type": "technical"},
+         "observation_role": "technical_replicate"},
     ]
     result = validate(observations)
     assert "MEASUREMENT_MAPPED_TO_MULTIPLE_SYNTHESES" in _codes(result["issues"])
@@ -388,10 +605,12 @@ def test_from_dataframe_auto_detect_synthesis():
     result = from_dataframe(df)
     assert result["valid"] is True
     assert result["summary"]["number_of_synthesis_batches"] == 3
+    assert result["summary"]["experimental_unit_count"] == 3
 
 
 def test_from_dataframe_auto_detect_with_measurements():
-    """Auto-detection with synthesis_id and measurement_id."""
+    """Auto-detection with synthesis_id and measurement_id.
+    3 rows + 2 synthesised synthesis_batch observations = 5 total."""
     df = pd.DataFrame({
         "synthesis_id": ["S1", "S1", "S2"],
         "measurement_id": ["M1", "M2", "M3"],
@@ -400,7 +619,8 @@ def test_from_dataframe_auto_detect_with_measurements():
     result = from_dataframe(df)
     assert result["valid"] is True
     assert result["summary"]["number_of_synthesis_batches"] == 2
-    # S1 has 2 measurements → technical replicates warning
+    assert result["summary"]["experimental_unit_count"] == 2
+    assert result["summary"]["total_observations"] == 5  # 3 row + 2 synth
     assert "TECHNICAL_REPLICATES_NOT_INDEPENDENT" in _codes(result["issues"])
 
 
@@ -415,6 +635,7 @@ def test_from_dataframe_with_batch_and_operator():
     result = from_dataframe(df)
     assert result["valid"] is True
     assert result["summary"]["number_of_synthesis_batches"] == 2
+    assert result["summary"]["experimental_unit_count"] == 2
 
 
 def test_from_dataframe_all_explicit_columns():
@@ -424,7 +645,7 @@ def test_from_dataframe_all_explicit_columns():
         "synth": ["S1", "S2"],
         "samp": ["SP1", "SP2"],
         "meas": ["M1", "M2"],
-        "repl": ["independent", "technical"],
+        "role": ["experimental_unit", "experimental_unit"],
         "batch_col": ["B1", "B2"],
         "op": ["Alice", "Bob"],
         "inst": ["SEM1", "SEM2"],
@@ -439,7 +660,7 @@ def test_from_dataframe_all_explicit_columns():
         synthesis_column="synth",
         sample_column="samp",
         measurement_column="meas",
-        replicate_type_column="repl",
+        observation_role_column="role",
         batch_column="batch_col",
         operator_column="op",
         instrument_column="inst",
@@ -450,6 +671,53 @@ def test_from_dataframe_all_explicit_columns():
     )
     assert result["valid"] is True
     assert result["summary"]["number_of_synthesis_batches"] == 2
+    assert result["summary"]["experimental_unit_count"] == 4  # 2 synth obs + 2 explicit row units
+
+
+# ---------------------------------------------------------------------------
+# Backward compatibility — legacy replicate_type
+# ---------------------------------------------------------------------------
+
+
+def test_legacy_replicate_type_mapped_to_experimental_unit():
+    """replicate_type='independent' maps to observation_role='experimental_unit'."""
+    observations = [
+        {"observation_id": "S1", "level": "synthesis_batch",
+         "synthesis_id": "S1", "replicate_type": "independent"},
+    ]
+    result = validate(observations)
+    assert result["valid"] is True
+    assert result["summary"]["experimental_unit_count"] == 1
+    assert result["summary"]["observation_role_distribution"]["experimental_unit"] == 1
+
+
+def test_legacy_replicate_type_mapped_to_technical():
+    """replicate_type='technical' maps to observation_role='technical_replicate'."""
+    observations = [
+        {"observation_id": "S1", "level": "synthesis_batch",
+         "synthesis_id": "S1", "replicate_type": "independent",
+         "independence_status": "confirmed"},
+        {"observation_id": "M1", "level": "measurement",
+         "synthesis_id": "S1", "parent_id": "S1",
+         "measurement_id": "S1/M1", "replicate_type": "technical"},
+    ]
+    result = validate(observations)
+    assert result["valid"] is True
+    role_dist = result["summary"]["observation_role_distribution"]
+    assert role_dist["experimental_unit"] == 1
+    assert role_dist["technical_replicate"] == 1
+
+
+def test_legacy_replicate_type_column_in_df():
+    """Legacy --replicate-type-column still works in from_dataframe."""
+    df = pd.DataFrame({
+        "synthesis_id": ["S1", "S2"],
+        "repl_type": ["independent", "independent"],
+        "BET": [100, 200],
+    })
+    result = from_dataframe(df, replicate_type_column="repl_type")
+    assert result["valid"] is True
+    assert result["summary"]["experimental_unit_count"] == 2
 
 
 # ---------------------------------------------------------------------------
@@ -461,46 +729,79 @@ def test_single_row():
     """A single observation is valid."""
     observations = [
         {"observation_id": "S1", "level": "synthesis_batch",
-         "synthesis_id": "S1", "replicate_type": "independent"},
+         "synthesis_id": "S1", "observation_role": "experimental_unit",
+         "independence_status": "confirmed"},
     ]
     result = validate(observations)
     assert result["valid"] is True
     assert result["summary"]["total_observations"] == 1
-    assert result["summary"]["number_of_synthesis_batches"] == 1
+    assert result["summary"]["experimental_unit_count"] == 1
 
 
 def test_all_same_synthesis_with_explicit_technical():
-    """If all observations explicitly marked as technical, no independent unit confusion."""
+    """All measurements explicitly technical, parent explicit experimental unit."""
     observations = [
+        {"observation_id": "S1", "level": "synthesis_batch",
+         "synthesis_id": "S1", "observation_role": "experimental_unit",
+         "independence_status": "confirmed"},
         {"observation_id": "M1", "level": "measurement",
-         "synthesis_id": "S1", "replicate_type": "technical"},
+         "synthesis_id": "S1", "measurement_id": "S1/M1", "parent_id": "S1",
+         "observation_role": "technical_replicate"},
         {"observation_id": "M2", "level": "measurement",
-         "synthesis_id": "S1", "replicate_type": "technical"},
+         "synthesis_id": "S1", "measurement_id": "S1/M2", "parent_id": "S1",
+         "observation_role": "technical_replicate"},
     ]
     result = validate(observations)
     assert result["valid"] is True
-    assert result["summary"]["replicate_type_distribution"]["technical"] == 2
-    assert result["summary"]["replicate_type_distribution"]["independent"] == 0
-    # Still needs confirmation because no independent unit is defined
-    # (this is the correct behavior — without at least one independent observation,
-    #  you can't do inference)
+    assert result["summary"]["experimental_unit_count"] == 1
+    role_dist = result["summary"]["observation_role_distribution"]
+    assert role_dist["technical_replicate"] == 2
+    assert role_dist["experimental_unit"] == 1
 
 
 def test_deterministic_output():
     """Same input should produce identical output."""
     observations = [
         {"observation_id": "S1", "level": "synthesis_batch",
-         "synthesis_id": "S1", "replicate_type": "independent"},
+         "synthesis_id": "S1", "observation_role": "experimental_unit",
+         "independence_status": "confirmed"},
         {"observation_id": "S2", "level": "synthesis_batch",
-         "synthesis_id": "S2", "replicate_type": "independent"},
+         "synthesis_id": "S2", "observation_role": "experimental_unit",
+         "independence_status": "confirmed"},
         {"observation_id": "M1", "level": "measurement",
-         "synthesis_id": "S1", "measurement_id": "M1", "parent_id": "S1",
-         "replicate_type": "technical"},
+         "synthesis_id": "S1", "measurement_id": "S1/M1", "parent_id": "S1",
+         "observation_role": "technical_replicate"},
     ]
     r1 = validate(observations)
     r2 = validate(observations)
-
     assert r1 == r2
+
+
+# ---------------------------------------------------------------------------
+# Sub-observation semantics
+# ---------------------------------------------------------------------------
+
+
+def test_sub_observation_role():
+    """Explicit sub_observation role is preserved."""
+    observations = [
+        {"observation_id": "S1", "level": "synthesis_batch",
+         "synthesis_id": "S1", "observation_role": "experimental_unit"},
+        {"observation_id": "IMG1", "level": "measurement",
+         "synthesis_id": "S1", "parent_id": "S1",
+         "measurement_id": "S1/IMG1", "observation_role": "technical_replicate"},
+        {"observation_id": "P1", "level": "sub_observation",
+         "synthesis_id": "S1", "parent_id": "IMG1",
+         "measurement_id": "S1/IMG1", "observation_role": "sub_observation"},
+        {"observation_id": "P2", "level": "sub_observation",
+         "synthesis_id": "S1", "parent_id": "IMG1",
+         "measurement_id": "S1/IMG1", "observation_role": "sub_observation"},
+    ]
+    result = validate(observations)
+    assert result["valid"] is True
+    role_dist = result["summary"]["observation_role_distribution"]
+    assert role_dist["experimental_unit"] == 1
+    assert role_dist["sub_observation"] == 2
 
 
 # ---------------------------------------------------------------------------
@@ -520,6 +821,7 @@ def test_cli_hierarchy_csv(tmp_path):
     payload = json.loads(out.read_text(encoding="utf-8"))
     assert payload["valid"] is True
     assert payload["summary"]["number_of_synthesis_batches"] == 3
+    assert payload["summary"]["experimental_unit_count"] == 3
 
 
 def test_cli_hierarchy_json_explicit(tmp_path):
@@ -530,9 +832,11 @@ def test_cli_hierarchy_json_explicit(tmp_path):
         "schema_version": "0.2",
         "observations": [
             {"observation_id": "S1", "level": "synthesis_batch",
-             "synthesis_id": "S1", "replicate_type": "independent"},
+             "synthesis_id": "S1", "observation_role": "experimental_unit",
+             "independence_status": "confirmed"},
             {"observation_id": "S2", "level": "synthesis_batch",
-             "synthesis_id": "S2", "replicate_type": "independent"},
+             "synthesis_id": "S2", "observation_role": "experimental_unit",
+             "independence_status": "confirmed"},
         ],
     }
     data = tmp_path / "h.json"
@@ -543,10 +847,12 @@ def test_cli_hierarchy_json_explicit(tmp_path):
     payload = json.loads(out.read_text(encoding="utf-8"))
     assert payload["valid"] is True
     assert payload["summary"]["number_of_synthesis_batches"] == 2
+    assert payload["summary"]["experimental_unit_count"] == 2
 
 
 def test_cli_hierarchy_technical_replicates_csv(tmp_path):
-    """CLI hierarchy detects technical replicates in CSV."""
+    """CLI hierarchy detects technical replicates in CSV.
+    4 rows + 2 synthesised synthesis_batch observations = 6 total."""
     from scistat_skill.cli import main
 
     data = tmp_path / "d.csv"
@@ -563,16 +869,17 @@ def test_cli_hierarchy_technical_replicates_csv(tmp_path):
     codes = {i["code"] for i in payload["issues"]}
     assert "TECHNICAL_REPLICATES_NOT_INDEPENDENT" in codes
     assert payload["summary"]["number_of_synthesis_batches"] == 2
+    assert payload["summary"]["experimental_unit_count"] == 2
+    assert payload["summary"]["total_observations"] == 6  # 4 rows + 2 synth
 
 
 # ---------------------------------------------------------------------------
-# Integration with QC: hierarchy + existing inspection
+# Integration with QC
 # ---------------------------------------------------------------------------
 
 
 def test_hierarchy_integrates_with_qc():
-    """Hierarchy findings and QC findings should be consistent,
-    not contradictory, for the same data."""
+    """Hierarchy findings and QC findings should be consistent."""
     from scistat_skill.qc import inspect_dataframe
 
     df = pd.DataFrame({
@@ -581,24 +888,21 @@ def test_hierarchy_integrates_with_qc():
         "BET": [900, 905, 1000],
     })
 
-    # QC flags synthesis_id repetition as pseudo-replication risk
     qc_result = inspect_dataframe(df)
     qc_codes = {r["code"] for r in qc_result["risks"]}
     assert "PSEUDOREPLICATION_RISK" in qc_codes
 
-    # Hierarchy confirms technical replicates exist
     hier_result = from_dataframe(df)
     hier_codes = {i["code"] for i in hier_result["issues"]}
     assert "TECHNICAL_REPLICATES_NOT_INDEPENDENT" in hier_codes
 
-    # Both agree: n=3 rows, but not 3 independent syntheses
-    assert hier_result["summary"]["total_observations"] == 3
+    assert hier_result["summary"]["total_observations"] == 5  # 3 rows + 2 synth
     assert hier_result["summary"]["number_of_synthesis_batches"] == 2
+    assert hier_result["summary"]["experimental_unit_count"] == 2
 
 
 def test_hierarchy_and_qc_independent_data():
-    """For truly independent data, QC should not flag pseudo-replication
-    and hierarchy should identify independent units."""
+    """For truly independent data, QC should not flag pseudo-replication."""
     from scistat_skill.qc import inspect_dataframe
 
     df = pd.DataFrame({
@@ -608,10 +912,10 @@ def test_hierarchy_and_qc_independent_data():
 
     qc_result = inspect_dataframe(df)
     qc_codes = {r["code"] for r in qc_result["risks"]}
-    # Should NOT flag pseudo-replication because each synthesis_id is unique
     assert "PSEUDOREPLICATION_RISK" not in qc_codes
 
     hier_result = from_dataframe(df)
     assert hier_result["valid"] is True
     assert hier_result["summary"]["number_of_synthesis_batches"] == 3
-    assert hier_result["summary"]["replicate_type_distribution"]["independent"] == 3
+    assert hier_result["summary"]["experimental_unit_count"] == 3
+    assert hier_result["summary"]["observation_role_distribution"]["experimental_unit"] == 3

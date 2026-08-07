@@ -3,10 +3,16 @@
 Provides deterministic validation and summarization of nested experimental
 structures: experiment -> synthesis_batch -> sample -> measurement -> sub_observation.
 
-This module is structural: it validates IDs, parent-child relationships,
-replicate types, and reports potential pseudo-replication. It does NOT
-decide scientific independence — that remains the agent's responsibility
-when the data are ambiguous.
+Two orthogonal concepts:
+1. **Observation role** — what role does this observation play?
+   experimental_unit | technical_replicate | repeated_measure |
+   sub_observation | unknown
+2. **Independence status** — for experimental units, is scientific
+   independence confirmed? confirmed | assumed | needs_confirmation
+
+These are separate because a synthesis_batch can BE an experimental unit
+while all its child measurements are technical_replicates.  The existence
+of technical replicates does not erase the experimental unit.
 """
 
 from __future__ import annotations
@@ -26,7 +32,29 @@ LEVEL_ORDER: dict[str, int] = {
 }
 
 VALID_LEVELS = frozenset(LEVEL_ORDER)
-VALID_REPLICATE_TYPES = frozenset({"independent", "technical", "unknown"})
+
+# Observation role — what kind of observation is this?
+OBSERVATION_ROLES = frozenset({
+    "experimental_unit",     # this observation IS an independent unit
+    "technical_replicate",   # repeated measurement, same unit, same conditions
+    "repeated_measure",      # repeated observation across time/cycle/condition
+    "sub_observation",       # nested within a measurement (e.g. SEM particle)
+    "unknown",               # role cannot be determined
+})
+
+# Independence status — only meaningful for observations with
+# observation_role == "experimental_unit"
+INDEPENDENCE_STATUSES = frozenset({
+    "confirmed",             # independence verified by experimental design
+    "assumed",               # plausible but not explicitly verified
+    "needs_confirmation",    # must be confirmed before inference
+})
+
+# Backward-compat alias for old field name; deprecated, remove after Phase 2.
+_REPLICATE_TYPE_MAP: dict[str, str] = {
+    "independent": "experimental_unit",
+    "technical": "technical_replicate",
+}
 
 # ---------------------------------------------------------------------------
 # Column-name heuristics for from_dataframe auto-detection
@@ -40,6 +68,7 @@ _MEASUREMENT_CANDIDATES = [
 _BATCH_CANDIDATES = ["batch", "batch_id", "lot", "reagent_lot", "processing_batch"]
 _OPERATOR_CANDIDATES = ["operator", "experimenter", "technician"]
 _INSTRUMENT_CANDIDATES = ["instrument", "device", "machine", "instrument_id"]
+_TIME_CANDIDATES = ["time_point", "time", "day", "hour", "cycle"]
 
 
 def _guess_column(df: pd.DataFrame, candidates: list[str]) -> str | None:
@@ -137,7 +166,6 @@ def _check_parent_validity(
         level = obs.get("level")
         parent_id = obs.get("parent_id")
 
-        # experiment level must have null parent
         if level == "experiment" and parent_id is not None:
             issues.append({
                 "severity": "error",
@@ -148,7 +176,6 @@ def _check_parent_validity(
                 ),
             })
 
-        # Non-root observations without parent or synthesis_id
         if level not in (None, "experiment") and parent_id is None:
             synth = obs.get("synthesis_id")
             if synth is None:
@@ -161,7 +188,6 @@ def _check_parent_validity(
                     ),
                 })
 
-        # Parent must exist
         if parent_id is not None and parent_id not in id_set:
             issues.append({
                 "severity": "error",
@@ -172,7 +198,6 @@ def _check_parent_validity(
                 ),
             })
 
-        # Parent must be a higher-level (lower index) level
         if parent_id is not None and parent_id in id_to_level and level in LEVEL_ORDER:
             parent_level = id_to_level[parent_id]
             if parent_level in LEVEL_ORDER:
@@ -190,40 +215,46 @@ def _check_parent_validity(
     return issues
 
 
-def _check_replicate_types(
+def _check_observation_roles(
     observations: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
+    """Check observation_role and independence_status semantics.
+
+    Two orthogonal checks:
+    1. Missing / invalid observation_role
+    2. Independence status consistency
+    """
     issues: list[dict[str, Any]] = []
 
-    # Missing or invalid replicate_type
-    unknown_rt: list[Any] = []
-    for obs in observations:
-        rt = obs.get("replicate_type")
-        if rt not in VALID_REPLICATE_TYPES:
-            unknown_rt.append(obs.get("observation_id"))
+    # --- observation_role checks ---
 
-    if unknown_rt:
+    unknown_role: list[Any] = []
+    for obs in observations:
+        role = _resolve_role(obs)
+        if role not in OBSERVATION_ROLES or role == "unknown":
+            unknown_role.append(obs.get("observation_id"))
+
+    if unknown_role:
         issues.append({
             "severity": "warning",
-            "code": "NEEDS_EXPERIMENTAL_UNIT_CONFIRMATION",
+            "code": "UNDETERMINED_OBSERVATION_ROLE",
             "message": (
-                f"{len(unknown_rt)} observation(s) have missing or invalid "
-                f"replicate_type. Independent vs technical replication must be "
-                f"confirmed before inferential testing. "
-                f"Affected (first 10): {unknown_rt[:10]}"
+                f"{len(unknown_role)} observation(s) have undetermined "
+                f"observation_role. Role must be confirmed before inferential "
+                f"testing. Affected (first 10): {unknown_role[:10]}"
             ),
-            "count": len(unknown_rt),
+            "count": len(unknown_role),
         })
 
-    # Technical replicates grouped by synthesis — flag as potential pseudo-replication
-    tech_by_synthesis: dict[str, list[Any]] = defaultdict(list)
+    # --- Technical replicate warnings ---
+    tech_by_synth: dict[str, list[Any]] = defaultdict(list)
     for obs in observations:
-        if obs.get("replicate_type") == "technical":
+        if _resolve_role(obs) == "technical_replicate":
             sid = obs.get("synthesis_id")
             if sid:
-                tech_by_synthesis[str(sid)].append(obs.get("observation_id"))
+                tech_by_synth[str(sid)].append(obs.get("observation_id"))
 
-    for sid, obs_ids in tech_by_synthesis.items():
+    for sid, obs_ids in tech_by_synth.items():
         if len(obs_ids) >= 2:
             issues.append({
                 "severity": "critical-review",
@@ -237,7 +268,62 @@ def _check_replicate_types(
                 "technical_replicate_count": len(obs_ids),
             })
 
+    # --- Independence status check ---
+    exp_units = _find_experimental_units(observations)
+    needs_ind_conf: list[Any] = []
+    has_status_confirmed = False
+    for unit in exp_units:
+        istatus = unit.get("independence_status")
+        if istatus is None or istatus not in INDEPENDENCE_STATUSES:
+            needs_ind_conf.append(unit.get("observation_id"))
+        elif istatus == "confirmed":
+            has_status_confirmed = True
+
+    if needs_ind_conf:
+        issues.append({
+            "severity": "warning",
+            "code": "NEEDS_INDEPENDENCE_CONFIRMATION",
+            "message": (
+                f"{len(needs_ind_conf)} experimental unit(s) have undefined "
+                f"independence_status. Scientific independence must be confirmed "
+                f"before inferential testing. "
+                f"Affected (first 10): {needs_ind_conf[:10]}"
+            ),
+            "count": len(needs_ind_conf),
+        })
+
+    # If no experimental units have confirmed independence, add a structural note
+    if exp_units and not has_status_confirmed:
+        issues.append({
+            "severity": "review",
+            "code": "INDEPENDENCE_ASSUMED_NOT_CONFIRMED",
+            "message": (
+                f"{len(exp_units)} experimental unit(s) identified structurally "
+                f"but none have confirmed independence_status. Inference proceeds "
+                f"under the assumption of independence."
+            ),
+        })
+
     return issues
+
+
+def _resolve_role(obs: dict[str, Any]) -> str | None:
+    """Resolve observation_role, falling back to deprecated replicate_type."""
+    role = obs.get("observation_role")
+    if role is not None:
+        return str(role)
+    # Backward compat: map old replicate_type values
+    rt = obs.get("replicate_type")
+    if rt is not None:
+        return _REPLICATE_TYPE_MAP.get(str(rt), "unknown")
+    return None
+
+
+def _find_experimental_units(
+    observations: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Return observations whose role is experimental_unit."""
+    return [obs for obs in observations if _resolve_role(obs) == "experimental_unit"]
 
 
 def _check_cross_mapping(
@@ -336,20 +422,19 @@ def validate(observations: list[dict[str, Any]]) -> dict[str, Any]:
             }],
             "summary": {"total_observations": 0},
             "hard_guardrail": (
-                "Do not infer statistical independence from observation count. "
-                "Sub-observations, technical replicates, and nested measurements "
+                "observation count != independent sample size. "
+                "Experimental unit identity is separate from measurement replicate type. "
+                "Sub-observations, technical replicates, and repeated measures "
                 "are not independent experimental units."
             ),
         }
 
     all_issues: list[dict[str, Any]] = []
 
-    # --- Structural checks ---
     all_issues.extend(_check_missing_ids(observations))
     all_issues.extend(_check_duplicate_ids(observations))
     all_issues.extend(_check_invalid_levels(observations))
 
-    # Build lookup maps (skip if ID errors would make lookups unreliable)
     id_set: set[Any] = {
         obs["observation_id"] for obs in observations
         if obs.get("observation_id") is not None
@@ -363,7 +448,7 @@ def validate(observations: list[dict[str, Any]]) -> dict[str, Any]:
     all_issues.extend(_check_parent_validity(observations, id_set, id_to_level))
     all_issues.extend(_check_cycles(observations))
     all_issues.extend(_check_cross_mapping(observations))
-    all_issues.extend(_check_replicate_types(observations))
+    all_issues.extend(_check_observation_roles(observations))
 
     errors = [i for i in all_issues if i["severity"] == "error"]
     valid = len(errors) == 0
@@ -373,8 +458,9 @@ def validate(observations: list[dict[str, Any]]) -> dict[str, Any]:
         "issues": all_issues,
         "summary": _summarize(observations, all_issues),
         "hard_guardrail": (
-            "Do not infer statistical independence from observation count. "
-            "Sub-observations, technical replicates, and nested measurements "
+            "observation count != independent sample size. "
+            "Experimental unit identity is separate from measurement replicate type. "
+            "Sub-observations, technical replicates, and repeated measures "
             "are not independent experimental units."
         ),
     }
@@ -384,21 +470,20 @@ def _summarize(
     observations: list[dict[str, Any]],
     issues: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Generate a structured hierarchy summary (not a public API — use validate())."""
+    """Generate a structured hierarchy summary."""
     level_counts: dict[str, int] = {}
     for obs in observations:
         level = obs.get("level")
         if level:
             level_counts[level] = level_counts.get(level, 0) + 1
 
-    # Unique synthesis batches (by synthesis_id)
+    # Unique synthesis batches
     synthesis_ids: set[str] = set()
     for obs in observations:
         sid = obs.get("synthesis_id")
         if sid is not None:
             synthesis_ids.add(str(sid))
 
-    # Unique samples / measurements
     sample_ids: set[str] = {
         str(obs["sample_id"]) for obs in observations
         if obs.get("sample_id") is not None
@@ -408,20 +493,42 @@ def _summarize(
         if obs.get("measurement_id") is not None
     }
 
-    # Replicate type distribution
-    rt_dist: dict[str, int] = {"independent": 0, "technical": 0, "unknown": 0}
+    # --- Observation role distribution ---
+    role_dist: dict[str, int] = {r: 0 for r in OBSERVATION_ROLES}
     for obs in observations:
-        rt = obs.get("replicate_type")
-        if rt in rt_dist:
-            rt_dist[rt] += 1
+        role = _resolve_role(obs) or "unknown"
+        if role in role_dist:
+            role_dist[role] += 1
         else:
-            rt_dist["unknown"] += 1
+            role_dist["unknown"] += 1
 
-    # Infer the independent unit level
-    ind_level = _infer_independent_unit_level(observations)
+    # --- Experimental unit info ---
+    exp_units = _find_experimental_units(observations)
+    exp_unit_level = _infer_experimental_unit_level(observations, exp_units)
+    exp_unit_ids = sorted({str(u["observation_id"]) for u in exp_units})
 
-    needs_confirmation = any(
-        i["code"] == "NEEDS_EXPERIMENTAL_UNIT_CONFIRMATION" for i in issues
+    # --- Independence status ---
+    ind_statuses: dict[str, int] = {"confirmed": 0, "assumed": 0, "needs_confirmation": 0}
+    for unit in exp_units:
+        s = unit.get("independence_status", "needs_confirmation")
+        if s in ind_statuses:
+            ind_statuses[s] += 1
+        else:
+            ind_statuses["needs_confirmation"] += 1
+
+    # Determine overall independence status
+    if ind_statuses["needs_confirmation"] > 0 or not exp_units:
+        overall_ind_status = "needs_confirmation"
+    elif ind_statuses["confirmed"] >= ind_statuses["assumed"]:
+        overall_ind_status = "confirmed"
+    else:
+        overall_ind_status = "assumed"
+
+    # Needs confirmation if any INDEPENDENCE_CONFIRMATION issues exist
+    needs_ind_conf = any(
+        i["code"] in ("NEEDS_INDEPENDENCE_CONFIRMATION", "UNDETERMINED_OBSERVATION_ROLE")
+        for i in issues
+        if i["severity"] in ("warning", "critical-review", "review")
     )
 
     experiment_ids = sorted({
@@ -436,10 +543,14 @@ def _summarize(
         "number_of_samples": len(sample_ids),
         "number_of_measurements": level_counts.get("measurement", len(measurement_ids)),
         "number_of_subobservations": level_counts.get("sub_observation", 0),
-        "independent_unit_level": ind_level,
+        "experimental_unit_level": exp_unit_level,
+        "experimental_unit_count": len(exp_units),
+        "experimental_unit_ids": exp_unit_ids[:50] if exp_unit_ids else None,
+        "independence_status": overall_ind_status,
+        "independence_status_distribution": ind_statuses,
         "level_distribution": level_counts,
-        "replicate_type_distribution": rt_dist,
-        "needs_experimental_unit_confirmation": needs_confirmation,
+        "observation_role_distribution": role_dist,
+        "needs_experimental_unit_confirmation": needs_ind_conf,
         "warning_codes": sorted({
             i["code"] for i in issues
             if i["severity"] in ("warning", "critical-review", "review")
@@ -451,29 +562,21 @@ def _summarize(
     }
 
 
-def _infer_independent_unit_level(
+def _infer_experimental_unit_level(
     observations: list[dict[str, Any]],
+    exp_units: list[dict[str, Any]],
 ) -> str | None:
-    """Conservative heuristic for which level carries independent replication.
-
-    Returns the highest (least nested) level where ``replicate_type`` is
-    explicitly ``"independent"``.  Returns ``None`` when no observations are
-    explicitly marked — the caller should treat this as
-    ``NEEDS_EXPERIMENTAL_UNIT_CONFIRMATION``.
-    """
-    ind_at_level: dict[str, int] = {}
-    for obs in observations:
-        if obs.get("replicate_type") == "independent":
-            level = obs.get("level", "")
-            ind_at_level[level] = ind_at_level.get(level, 0) + 1
-
-    if ind_at_level:
-        # Return the highest (least nested) level with independent entries
-        for level in sorted(LEVEL_ORDER, key=LEVEL_ORDER.get):  # type: ignore[arg-type]
-            if level in ind_at_level:
+    """Infer the hierarchy level at which experimental units reside."""
+    if exp_units:
+        levels = {u.get("level") for u in exp_units if u.get("level")}
+        if len(levels) == 1:
+            return levels.pop()
+        # Multiple levels → return the highest (least nested)
+        for level in sorted(LEVEL_ORDER, key=lambda k: LEVEL_ORDER[k]):
+            if level in levels:
                 return level
 
-    # All rows at synthesis_batch level with unique IDs → plausible independent unit
+    # Heuristic: all observations at synthesis_batch with unique IDs
     levels = [obs.get("level") for obs in observations if obs.get("level")]
     if levels and all(l == "synthesis_batch" for l in levels):
         synth_ids = {obs.get("synthesis_id") for obs in observations}
@@ -495,7 +598,7 @@ def from_dataframe(
     synthesis_column: str | None = None,
     sample_column: str | None = None,
     measurement_column: str | None = None,
-    replicate_type_column: str | None = None,
+    observation_role_column: str | None = None,
     batch_column: str | None = None,
     operator_column: str | None = None,
     instrument_column: str | None = None,
@@ -503,66 +606,69 @@ def from_dataframe(
     time_column: str | None = None,
     cycle_column: str | None = None,
     status_column: str | None = None,
+    # Deprecated — mapped to observation_role for backward compat
+    replicate_type_column: str | None = None,
 ) -> dict[str, Any]:
     """Build and validate a hierarchy from a flat pandas DataFrame.
 
     Column mappings default to ``None`` (auto-detection from column names).
     Pass explicit column names to override auto-detection.
     """
-    # Resolve column mappings
     syn_col = synthesis_column or _guess_column(df, _SYNTHESIS_CANDIDATES)
     samp_col = sample_column or _guess_column(df, _SAMPLE_CANDIDATES)
     meas_col = measurement_column or _guess_column(df, _MEASUREMENT_CANDIDATES)
     batch_col = batch_column or _guess_column(df, _BATCH_CANDIDATES)
     op_col = operator_column or _guess_column(df, _OPERATOR_CANDIDATES)
     inst_col = instrument_column or _guess_column(df, _INSTRUMENT_CANDIDATES)
+    time_col = time_column or _guess_column(df, _TIME_CANDIDATES)
 
-    # Build observation dicts
+    def _str(val: Any) -> str | None:
+        return str(val) if pd.notna(val) else None
+
+    # --- Step 1: Create per-row observations ---
     observations: list[dict[str, Any]] = []
+    # Track whether any rows classify as measurement/sample (child of synthesis)
+    seen_synth_ids: set[str] = set()
+    has_explicit_child_levels = False
+
     for i, (_, row) in enumerate(df.iterrows()):
         obs_id = (
             str(row[id_column])
             if (id_column and id_column in df.columns and pd.notna(row.get(id_column)))
             else f"row_{i}"
         )
-        level = _infer_row_level(row, df, syn_col, samp_col, meas_col)
-
-        def _str(val: Any) -> str | None:
-            return str(val) if pd.notna(val) else None
-
         raw_synth = _str(row[syn_col]) if syn_col and syn_col in df.columns else None
         raw_samp = _str(row[samp_col]) if samp_col and samp_col in df.columns else None
         raw_meas = _str(row[meas_col]) if meas_col and meas_col in df.columns else None
 
-        # Scope measurement_id by synthesis_id to avoid false cross-mapping
-        # when flat CSV uses scoped measurement labels (e.g. M1 per batch).
-        scoped_meas: str | None = None
-        if raw_meas is not None:
-            scoped_meas = f"{raw_synth}/{raw_meas}" if raw_synth else raw_meas
-        scoped_samp: str | None = None
-        if raw_samp is not None:
-            scoped_samp = f"{raw_synth}/{raw_samp}" if raw_synth else raw_samp
+        level = _infer_row_level_for_df(row, df, syn_col, samp_col, meas_col, time_col, cycle_column)
+
+        if level in ("measurement", "sample", "sub_observation"):
+            has_explicit_child_levels = True
+
+        if raw_synth:
+            seen_synth_ids.add(raw_synth)
+
+        scoped_meas = f"{raw_synth}/{raw_meas}" if raw_meas and raw_synth else raw_meas
+        scoped_samp = f"{raw_synth}/{raw_samp}" if raw_samp and raw_synth else raw_samp
+
+        explicit_role = _read_role_column(row, observation_role_column, replicate_type_column)
 
         obs: dict[str, Any] = {
             "observation_id": obs_id,
             "level": level,
-            "parent_id": None,  # filled by _link_parents
+            "parent_id": None,
             "synthesis_id": raw_synth,
             "sample_id": scoped_samp,
             "measurement_id": scoped_meas,
-            "replicate_type": (
-                str(row[replicate_type_column]).strip().lower()
-                if (replicate_type_column and replicate_type_column in df.columns
-                    and pd.notna(row.get(replicate_type_column))
-                    and str(row[replicate_type_column]).strip().lower() in VALID_REPLICATE_TYPES)
-                else None
-            ),
+            "observation_role": explicit_role,
+            "independence_status": None,
             "batch_id": _str(row[batch_col]) if batch_col and batch_col in df.columns else None,
             "operator": _str(row[op_col]) if op_col and op_col in df.columns else None,
             "instrument": _str(row[inst_col]) if inst_col and inst_col in df.columns else None,
             "time_point": (
-                float(row[time_column])
-                if (time_column and time_column in df.columns and pd.notna(row.get(time_column)))
+                float(row[time_col])
+                if (time_col and time_col in df.columns and pd.notna(row.get(time_col)))
                 else None
             ),
             "cycle": (
@@ -572,33 +678,98 @@ def from_dataframe(
             ),
             "response": (
                 float(row[response_column])
-                if (response_column and response_column in df.columns and pd.notna(row.get(response_column)))
+                if (response_column and response_column in df.columns
+                    and pd.notna(row.get(response_column)))
                 else None
             ),
-            "status": _str(row[status_column]) if status_column and status_column in df.columns else None,
+            "status": (
+                _str(row[status_column])
+                if status_column and status_column in df.columns else None
+            ),
         }
         observations.append(obs)
 
-    # Link parents
-    _link_parents(observations)
+    # --- Step 2: Create synthesis_batch observations for orphan parents ---
+    # When rows have measurement / sample identifiers the synthesis_batch
+    # level may not be represented by any row.  We synthesise one
+    # observation per unique synthesis_id so that child rows can be
+    # linked to a genuine experimental unit.
+    existing_synth_ids: set[str] = {
+        str(o["synthesis_id"])
+        for o in observations
+        if o.get("level") == "synthesis_batch" and o.get("synthesis_id")
+    }
+    missing_synth_ids = seen_synth_ids - existing_synth_ids
 
-    # Detect and set replicate_type for clear-cut technical replicates
-    _auto_detect_technical_replicates(observations)
+    if has_explicit_child_levels and missing_synth_ids:
+        synth_observations: list[dict[str, Any]] = []
+        for synth_id in sorted(missing_synth_ids):
+            synth_observations.append({
+                "observation_id": f"synthesis_{synth_id}",
+                "level": "synthesis_batch",
+                "parent_id": None,
+                "synthesis_id": synth_id,
+                "sample_id": None,
+                "measurement_id": None,
+                "observation_role": "experimental_unit",
+                "independence_status": "assumed",
+                "batch_id": None,
+                "operator": None,
+                "instrument": None,
+                "time_point": None,
+                "cycle": None,
+                "response": None,
+                "status": None,
+            })
+        observations = synth_observations + observations
+
+    _link_parents(observations)
+    _auto_detect_roles(observations)
+
+    # Set default independence_status on experimental units
+    for obs in observations:
+        if _resolve_role(obs) == "experimental_unit":
+            if obs.get("independence_status") is None:
+                obs["independence_status"] = "assumed"
 
     return validate(observations)
 
 
-def _infer_row_level(
+def _read_role_column(
+    row: pd.Series,
+    role_column: str | None,
+    legacy_rt_column: str | None,
+) -> str | None:
+    """Read observation_role from explicit column, falling back to legacy replicate_type."""
+    if role_column and role_column in row.index and pd.notna(row.get(role_column)):
+        val = str(row[role_column]).strip().lower()
+        if val in OBSERVATION_ROLES:
+            return val
+    if legacy_rt_column and legacy_rt_column in row.index and pd.notna(row.get(legacy_rt_column)):
+        val = str(row[legacy_rt_column]).strip().lower()
+        return _REPLICATE_TYPE_MAP.get(val, val if val in OBSERVATION_ROLES else None)
+    return None
+
+
+def _infer_row_level_for_df(
     row: pd.Series,
     df: pd.DataFrame,
     syn_col: str | None,
     samp_col: str | None,
     meas_col: str | None,
+    time_col: str | None = None,
+    cycle_col: str | None = None,
 ) -> str:
     """Infer hierarchy level for a single DataFrame row.
 
-    Measurements and samples are scoped within their parent synthesis.
-    A measurement_id "M1" under synthesis "S001" is distinct from "M1" under "S002".
+    Rules (first matching wins):
+    1. Has measurement_id → measurement (or sub_observation if same
+       measurement_id repeats >1× under the same synthesis).
+    2. Has sample_id but no measurement_id → sample.
+    3. Has synthesis_id BUT also has time/cycle → measurement (repeated
+       measures are always measurement-level).
+    4. Has synthesis_id only → synthesis_batch.
+    5. Fallback → measurement.
     """
     meas_val = row.get(meas_col) if meas_col and meas_col in df.columns else None
     samp_val = row.get(samp_col) if samp_col and samp_col in df.columns else None
@@ -608,45 +779,50 @@ def _infer_row_level(
     has_samp = samp_val is not None and pd.notna(samp_val)
     has_synth = synth_val is not None and pd.notna(synth_val)
 
-    # Check for sub_observation: a (synthesis, measurement) pair appears
-    # multiple times, indicating sub-observations nested within a measurement.
-    if has_meas and meas_col:
-        if has_synth and syn_col:
-            meas_count = ((df[syn_col] == synth_val) & (df[meas_col] == meas_val)).sum()
+    # Check for time / cycle presence — these make a row measurement-level
+    # even when no explicit measurement_id column exists.
+    row_has_time = (
+        time_col and time_col in df.columns
+        and row.get(time_col) is not None
+        and pd.notna(row.get(time_col))
+    )
+    row_has_cycle = (
+        cycle_col and cycle_col in df.columns
+        and row.get(cycle_col) is not None
+        and pd.notna(row.get(cycle_col))
+    )
+    has_repeated_measure = row_has_time or row_has_cycle
+
+    if has_meas:
+        # Sub-observation when the same measurement_id appears multiple
+        # times under the same synthesis (e.g. particle rows in SEM).
+        if has_synth and syn_col and meas_col:
+            meas_count = int(
+                ((df[syn_col] == synth_val) & (df[meas_col] == meas_val)).sum()
+            )
+        elif meas_col:
+            meas_count = int((df[meas_col] == meas_val).sum())
         else:
-            meas_count = (df[meas_col] == meas_val).sum()
+            meas_count = 0
         if meas_count > 1 and (has_synth or has_samp):
             return "sub_observation"
         return "measurement"
 
     if has_samp:
-        if has_synth and syn_col and samp_col:
-            samp_count = ((df[syn_col] == synth_val) & (df[samp_col] == samp_val)).sum()
-        elif samp_col:
-            samp_count = (df[samp_col] == samp_val).sum()
-        else:
-            samp_count = 0
-        if samp_count > 1 and has_synth:
-            return "measurement"  # multiple rows per sample → likely measurements
         return "sample"
 
+    # Repeated-measure rows: have synthesis + time/cycle but no measurement_id
+    if has_synth and has_repeated_measure:
+        return "measurement"
+
     if has_synth:
-        if syn_col:
-            synth_count = (df[syn_col] == synth_val).sum()
-            if synth_count > 1:
-                return "measurement"  # repeats within a synthesis → measurements
         return "synthesis_batch"
 
-    return "measurement"  # default fallback
+    return "measurement"
 
 
 def _link_parents(observations: list[dict[str, Any]]) -> None:
-    """Wire parent_id links between observations based on ID columns.
-
-    Hierarchy chain: experiment -> synthesis_batch -> sample -> measurement
-    -> sub_observation.
-    """
-    # Index observations by their level and identifier keys
+    """Wire parent_id links between observations based on ID columns."""
     by_synthesis: dict[str, Any] = {}
     by_sample: dict[str, Any] = {}
     by_measurement: dict[str, Any] = {}
@@ -686,51 +862,97 @@ def _link_parents(observations: list[dict[str, Any]]) -> None:
             if sid and str(sid) in by_synthesis:
                 obs["parent_id"] = by_synthesis[str(sid)]["observation_id"]
 
-        elif lvl == "synthesis_batch":
-            # synthesis_batch has no parent unless experiment level is added
-            pass
 
+def _auto_detect_roles(observations: list[dict[str, Any]]) -> None:
+    """Auto-detect observation_role based on hierarchy position and time/cycle.
 
-def _auto_detect_technical_replicates(observations: list[dict[str, Any]]) -> None:
-    """Auto-detect and mark obvious technical replicates.
-
-    When multiple observations share the same synthesis_id but each has a
-    distinct measurement_id, and no explicit replicate_type is set, mark them
-    as ``"technical"``.
-
-    When observations have unique synthesis_ids and are at synthesis_batch
-    level with no explicit replicate_type, mark them as ``"independent"``.
+    Rules (in order of application):
+    1. Explicit observation_role or legacy replicate_type → skip
+    2. synthesis_batch rows → experimental_unit
+    3. Measurements/samples with different time_points under same parent → repeated_measure
+    4. Measurements/samples under same parent, same time → technical_replicate
+    5. sub_observations → sub_observation
+    6. Everything else → unknown
     """
-    # Group by synthesis_id
+    # Group by synthesis_id for context
     by_synth: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for obs in observations:
         sid = obs.get("synthesis_id")
         if sid:
             by_synth[str(sid)].append(obs)
 
-    for sid, group in by_synth.items():
-        unmarked = [
-            obs for obs in group
-            if obs.get("replicate_type") not in VALID_REPLICATE_TYPES
-        ]
-        if len(group) > 1 and unmarked:
-            # Multiple observations per synthesis — check if they have distinct measurements
-            meas_ids = {
-                obs.get("measurement_id") for obs in group
-                if obs.get("measurement_id") is not None
-            }
-            if len(meas_ids) > 1:
-                # They are technical replicates (different measurements of same batch)
-                for obs in unmarked:
-                    if obs.get("level") != "synthesis_batch":
-                        obs["replicate_type"] = "technical"
-
-    # Mark synthesis_batch rows with unique synthesis_ids as independent
+    # Step 1: Mark synthesis_batch rows as experimental_units
     for obs in observations:
-        if (
-            obs.get("replicate_type") not in VALID_REPLICATE_TYPES
-            and obs.get("level") == "synthesis_batch"
-        ):
+        if _resolve_role(obs) in OBSERVATION_ROLES - {"unknown"}:
+            continue  # already has an explicit role
+        if obs.get("level") == "synthesis_batch":
+            obs["observation_role"] = "experimental_unit"
+            # Set independence_status based on uniqueness
             sid = obs.get("synthesis_id")
             if sid and len(by_synth.get(str(sid), [])) == 1:
-                obs["replicate_type"] = "independent"
+                obs["independence_status"] = "assumed"
+
+    # Step 2: Detect repeated_measure vs technical_replicate for child observations
+    for sid, group in by_synth.items():
+        # Find the parent synthesis_batch observation_id for this group
+        parent_obs = next(
+            (obs for obs in observations
+             if obs.get("level") == "synthesis_batch"
+             and str(obs.get("synthesis_id")) == sid),
+            None,
+        )
+        parent_id = parent_obs["observation_id"] if parent_obs else None
+
+        # Collect child observations that need role assignment
+        unmarked_children = [
+            obs for obs in group
+            if _resolve_role(obs) not in (OBSERVATION_ROLES - {"unknown"})
+            and obs.get("level") != "synthesis_batch"
+        ]
+
+        if not unmarked_children:
+            continue
+
+        # Check for time/cycle variation → repeated_measure
+        time_values = {obs.get("time_point") for obs in unmarked_children if obs.get("time_point") is not None}
+        cycle_values = {obs.get("cycle") for obs in unmarked_children if obs.get("cycle") is not None}
+
+        has_time_variation = len(time_values) > 1
+        has_cycle_variation = len(cycle_values) > 1
+
+        if has_time_variation or has_cycle_variation:
+            # Group by (time_point, cycle) — each distinct time occasion
+            occasions: dict[tuple, list[dict[str, Any]]] = defaultdict(list)
+            for obs in unmarked_children:
+                key = (obs.get("time_point"), obs.get("cycle"))
+                occasions[key].append(obs)
+
+            if len(occasions) > 1:
+                # Multiple distinct time/cycle occasions → repeated_measure
+                for obs in unmarked_children:
+                    if obs.get("observation_role") is None:
+                        obs["observation_role"] = "repeated_measure"
+                        obs["parent_id"] = parent_id
+
+                # Within each occasion, if multiple measurements → technical_replicate
+                for occasion_obs in occasions.values():
+                    if len(occasion_obs) > 1:
+                        for obs in occasion_obs:
+                            obs["observation_role"] = "technical_replicate"
+                continue
+
+        # No time variation → all are technical_replicates or sub_observations
+        for obs in unmarked_children:
+            if obs.get("observation_role") is None:
+                if obs.get("level") == "sub_observation":
+                    obs["observation_role"] = "sub_observation"
+                else:
+                    obs["observation_role"] = "technical_replicate"
+                obs["parent_id"] = parent_id
+
+    # Step 3: Mark sub_observation level observations
+    for obs in observations:
+        if _resolve_role(obs) in OBSERVATION_ROLES - {"unknown"}:
+            continue
+        if obs.get("level") == "sub_observation":
+            obs["observation_role"] = "sub_observation"

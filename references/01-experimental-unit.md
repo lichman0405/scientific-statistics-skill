@@ -8,6 +8,58 @@ Before inference, record one sentence:
 
 If that sentence cannot be completed, inferential analysis is not ready.
 
+## v0.2 Hierarchy model
+
+The hierarchy module (`scistat_skill.hierarchy`) validates nested experimental
+structure and separates two orthogonal concepts:
+
+1. **Observation role** — what role does this observation play?
+   - `experimental_unit`: this observation IS an independent unit
+   - `technical_replicate`: repeated measurement, same unit, same conditions
+   - `repeated_measure`: repeated observation across time/cycle/condition
+   - `sub_observation`: nested within a measurement (e.g. SEM particle)
+   - `unknown`: role cannot be determined → triggers confirmation flag
+
+2. **Independence status** — for experimental units, is scientific independence confirmed?
+   - `confirmed`: verified by experimental design (e.g. separate precursor weighing)
+   - `assumed`: plausible but not explicitly verified
+   - `needs_confirmation`: must be confirmed before inference
+
+**Key semantic**: observation count ≠ independent sample size. A dataset
+with 2 synthesis batches × 3 BET measurements has 6 observations but only
+2 experimental units. The hierarchy model preserves both facts: 2
+`experimental_unit` observations + 6 `technical_replicate` observations.
+
+### Hierarchy levels (root → leaf)
+
+```
+experiment → synthesis_batch → sample → measurement → sub_observation
+```
+
+- `experiment`: top-level container
+- `synthesis_batch`: the canonical experimental unit for synthesis claims
+- `sample`: physical sample / aliquot within a batch
+- `measurement`: instrument run, technical reading, or time-point observation
+- `sub_observation`: nested within a measurement (particles, points)
+
+### from_dataframe auto-detection
+
+When building a hierarchy from a flat DataFrame, the module:
+1. Auto-detects `synthesis_id`, `sample_id`, `measurement_id` columns
+2. Detects `time_point` / `cycle` columns for repeated-measure identification
+3. Creates parent `synthesis_batch` observations for rows with child identifiers
+4. Classifies observation roles based on hierarchy position and temporal variation
+
+Rows with only a `synthesis_id` column → `synthesis_batch` level, role `experimental_unit`.
+Rows with `measurement_id` or `time_point`/`cycle` → child level, role assigned by context.
+
+### Python never decides scientific independence
+
+The module may ASSUME independence (status = `assumed`) based on structural
+patterns (unique synthesis IDs), but it never asserts `confirmed` without
+explicit input. The `NEEDS_INDEPENDENCE_CONFIRMATION` warning is raised when
+structural identification is uncertain.
+
 ## Materials/MOF examples
 
 ### Valid independent replication example
@@ -41,6 +93,15 @@ The same MOF sample is measured after 0, 1, 5 and 10 adsorption cycles.
 
 Those time/cycle observations are correlated repeated measures. v0.1 may summarize them but should not analyze them as four independent groups. Route to later repeated-measures/mixed-effects support.
 
+### Multi-batch + technical replicates (Phase 1.1)
+
+Two synthesis batches, each measured 3 times by BET:
+
+- total observations: 2 + 6 = 8 (2 synth + 6 measurement)
+- experimental units: 2 (both at synthesis_batch level, independence assumed)
+- technical replicates: 6 (measurement level, role `technical_replicate`)
+- NOT: 0 independent, 6 technical (old incorrect semantics)
+
 ## Questions to ask only when needed
 
 1. What physical operation created an independent sample?
@@ -49,6 +110,7 @@ Those time/cycle observations are correlated repeated measures. v0.1 may summari
 4. Is there a `synthesis_id`, `batch_id`, `sample_id`, `image_id` or `measurement_id`?
 5. Did one batch contribute observations to multiple conditions?
 6. Was treatment assignment/randomization performed at batch, aliquot, or measurement level?
+7. Do observations vary across time or cycle within the same experimental unit?
 
 ## Stop conditions
 
@@ -57,4 +119,6 @@ Do not inferentially analyze when:
 - the user cannot distinguish technical from independent replicates;
 - treatment is perfectly confounded with batch and the claim requires separating them;
 - repeated measures are being proposed as independent observations;
-- SEM particles/PXRD points/isotherm pressure points are being counted as independent synthesis samples.
+- SEM particles/PXRD points/isotherm pressure points are being counted as independent synthesis samples;
+- the hierarchy module reports `needs_experimental_unit_confirmation: true` and independence has not been verified;
+- `observation_role` is `unknown` for observations that would be used in inference.

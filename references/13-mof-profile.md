@@ -56,6 +56,58 @@ Keep failed reactions in the dataset with explicit status. Do not silently drop 
 
 Preserve synthesis batch, reagent lot, operator, instrument, date and activation batch when available. v0.1 flags these; v0.2 should model them.
 
+## v0.2 Hierarchy rules (Phase 1.1)
+
+The hierarchy module (`scistat_skill.hierarchy`) applies these MOF-domain rules
+when building or validating experimental hierarchies:
+
+### Experimental unit identification
+
+| Scenario | Experimental unit | observation_role | independence_status |
+|---|---|---|---|
+| One row = one synthesis batch with unique ID | synthesis_batch | experimental_unit | assumed |
+| Multiple BET measurements on same synthesis batch | synthesis_batch | experimental_unit for synth node | assumed |
+| SEM particles nested under images under batch | synthesis_batch | experimental_unit | assumed |
+| Explicit independent preparation confirmed | synthesis_batch | experimental_unit | confirmed |
+
+### Observation role assignment
+
+| Pattern | observation_role |
+|---|---|
+| Same synthesis_id, same time_point, multiple measurement_ids | technical_replicate |
+| Same synthesis_id, different time_points or cycles | repeated_measure |
+| Same measurement_id repeats under same synthesis (e.g. particles) | sub_observation |
+| Cannot determine from available columns | unknown |
+
+### Technical replicate rule
+
+Multiple measurements from the same synthesis batch are technical replicates,
+not independent experimental units. The hierarchy module flags this as
+`TECHNICAL_REPLICATES_NOT_INDEPENDENT`.
+
+### Repeated measure rule
+
+When `time_point` or `cycle` varies across observations under the same
+synthesis batch, observations are classified as `repeated_measure`. Within a
+single occasion, multiple measurements remain `technical_replicate`.
+
+### Independence confirmation
+
+Python never asserts `independence_status = "confirmed"` without explicit input.
+Structural detection (unique synthesis IDs) defaults to `"assumed"`. The
+`NEEDS_INDEPENDENCE_CONFIRMATION` warning is raised when:
+- No experimental units are identified
+- observation_role is `unknown` for synthesis-level observations
+- The hierarchy structure is ambiguous
+
+### MOF-specific guardrails
+
+- PXRD points are not independent samples → `sub_observation`
+- BET pressure points are not independent samples → `sub_observation`  
+- SEM particles are not independent synthesis units → `sub_observation`
+- Failed synthesis rows must be preserved and flagged, not silently dropped
+- Cross-batch measurement ID collisions are detected (`MEASUREMENT_MAPPED_TO_MULTIPLE_SYNTHESES`)
+
 ## v0.1 best-fit use cases
 
 - basic comparison of BET/yield between independently synthesized groups;
