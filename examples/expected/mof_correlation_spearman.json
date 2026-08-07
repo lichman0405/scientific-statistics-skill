@@ -1,0 +1,16 @@
+{
+  "analysis": "correlation",
+  "method": "spearman",
+  "x": "modulator_eq",
+  "y": "BET",
+  "n": 8,
+  "coefficient": 0.9761904761904763,
+  "p_value": 3.314396026200098e-05,
+  "confidence_interval_bootstrap": [
+    0.7297297297297297,
+    1.0
+  ],
+  "bootstrap_resamples": 500,
+  "seed": 20260807,
+  "warning": "Correlation does not establish causality."
+}

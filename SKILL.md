@@ -1,0 +1,234 @@
+---
+name: scientific-statistics
+description: Use for statistical analysis of scientific experimental data, especially materials/MOF experiments. Inspect experimental units and pseudo-replication before inference, perform reproducible descriptive/comparison/correlation/regression analyses, report effect sizes and confidence intervals, and refuse statistically invalid shortcuts. Trigger when users provide CSV/Excel/JSON experimental data, ask which statistical test to use, ask whether groups differ, ask for correlation/regression, or need a defensible statistical report. Do not use as a substitute for domain-specific kinetic, PXRD, BET-isotherm, DOE/RSM, mixed-effects, Bayesian optimization, or image-analysis methods that are outside v0.1 scope.
+---
+
+# Scientific Statistics Skill v0.1
+
+Use this skill as a statistical copilot for experimental scientists. The primary goal of v0.1 is not maximum method coverage; it is to prevent common invalid analyses while providing a reproducible path for basic inference.
+
+## Non-negotiable principles
+
+1. Determine the experimental unit before inferential statistics.
+2. Never infer independence from the number of spreadsheet rows.
+3. Distinguish independent synthesis replicates from technical/measurement replicates.
+4. Never silently delete failed experiments, missing values, or outliers.
+5. Never choose a test solely from a Shapiro-Wilk p-value.
+6. Prefer Welch's t-test over equal-variance Student's t-test unless equal variance is scientifically justified.
+7. For three or more groups, do not replace omnibus testing with many uncorrected t-tests.
+8. Report effect size and uncertainty alongside p-values whenever the implemented method supports them.
+9. Correlation is not causation.
+10. If the data structure needed for a valid analysis is unknown, stop inferential analysis and ask only the missing high-impact questions.
+
+Read [references/00-principles.md](references/00-principles.md) and [references/01-experimental-unit.md](references/01-experimental-unit.md) whenever independence, replication, or data hierarchy is uncertain.
+
+## v0.1 scope
+
+Supported deterministic calculations:
+
+- dataset inspection and quality flags;
+- descriptive statistics;
+- independent two-group comparison: Welch t, Student t, Mann-Whitney U;
+- paired two-group comparison: paired t, Wilcoxon signed-rank;
+- independent multi-group comparison: classical one-way ANOVA, Welch ANOVA, Kruskal-Wallis;
+- post-hoc: Tukey HSD after classical ANOVA; pairwise Welch or Mann-Whitney with multiplicity correction for other v0.1 paths;
+- Pearson and Spearman correlation;
+- ordinary least-squares regression with basic residual/influence diagnostics;
+- Hedges g, Cohen dz, rank-biserial effects, eta-squared/epsilon-squared where implemented;
+- mean-difference confidence intervals where implemented;
+- Holm or other statsmodels-supported p-value corrections;
+- raw-data group plots and scatter/regression-line plots.
+
+Explicitly outside v0.1:
+
+- factorial DOE and response-surface optimization;
+- mixed-effects/hierarchical modeling;
+- multivariate PCA/PLS;
+- dedicated PXRD-pattern, BET-isotherm, SEM-image or adsorption-kinetics analysis;
+- Bayesian optimization and next-experiment recommendation;
+- multiple imputation;
+- equivalence/non-inferiority;
+- SPC/Gage R&R;
+- automated causal inference.
+
+When a requested analysis is outside scope, explain the limitation and route to the roadmap rather than improvising an unvalidated method.
+
+## Workflow
+
+### Step 1 — Read and inspect the data
+
+For CSV/XLSX/JSON, use the deterministic inspector first:
+
+```bash
+python scripts/scistat.py inspect DATA_FILE --output inspection.json
+```
+
+Review:
+
+- dimensions and column types;
+- missingness;
+- duplicated rows;
+- identifier-like fields;
+- batch-like fields;
+- repeated sample/synthesis identifiers;
+- potential pseudo-replication warnings;
+- possible outliers as review flags, not deletion instructions.
+
+For data conventions, read [references/02-data-contract.md](references/02-data-contract.md).
+
+### Step 2 — Resolve the experimental unit
+
+Before any p-value, determine what one independent observation represents.
+
+For MOF/materials data, explicitly determine whether rows represent:
+
+- independent synthesis batches;
+- aliquots from one synthesis;
+- repeated instrument measurements;
+- SEM particles nested in images and synthesis batches;
+- time points from the same specimen;
+- other nested/repeated observations.
+
+If unclear, ask questions such as:
+
+- How many independently prepared synthesis batches produced these rows?
+- Are repeated measurements from the same physical sample?
+- Is there a batch/operator/instrument/date variable?
+- For paired data, what column identifies the same unit across conditions?
+
+Do not proceed with inferential statistics until the answer is sufficiently clear.
+
+### Step 3 — State the scientific question
+
+Map the request to one of the v0.1 question types:
+
+- describe a variable or group;
+- compare two independent groups;
+- compare two paired conditions;
+- compare three or more independent groups;
+- quantify association between two variables;
+- fit an OLS relationship between a response and predictors.
+
+Read [references/03-decision-tree.md](references/03-decision-tree.md) before selecting a method.
+
+### Step 4 — Build an analysis plan before calculation
+
+Write a compact plan containing:
+
+- experimental unit;
+- response variable;
+- predictor/group variable(s);
+- independent vs paired structure;
+- requested scientific estimand: mean difference, distributional difference, association, regression coefficient, etc.;
+- chosen method and reason;
+- multiplicity plan if needed;
+- exclusions, missing-data handling, and outlier policy;
+- expected effect size and CI output.
+
+Use [schemas/analysis-plan.schema.json](schemas/analysis-plan.schema.json) when a machine-readable plan is useful.
+
+### Step 5 — Execute deterministic calculations
+
+Examples:
+
+```bash
+# Descriptive statistics
+python scripts/scistat.py describe data.xlsx --columns BET yield --group treatment
+
+# Independent two-group comparison
+python scripts/scistat.py compare data.xlsx --response BET --group treatment --levels Treatment Control --method welch
+
+# Paired comparison
+python scripts/scistat.py compare data.csv --response uptake --group condition --pair-id synthesis_id --method paired_t
+
+# Three or more groups
+python scripts/scistat.py compare data.csv --response BET --group temperature --method welch_anova
+
+# Correlation
+python scripts/scistat.py correlate data.csv --x modulator_eq --y BET --method spearman
+
+# OLS; quote formulas in shells where needed
+python scripts/scistat.py regress data.csv --formula 'BET ~ temperature + modulator_eq'
+```
+
+Never fabricate numeric output if scripts cannot run. Report the execution failure and provide the analysis plan instead.
+
+### Step 6 — Check assumptions and fragility
+
+Use graphical and substantive checks before mechanical normality-test routing. Review:
+
+- distribution shape and extreme observations;
+- sample sizes;
+- group imbalance;
+- pairing completeness;
+- independence and nesting;
+- variance differences;
+- regression residual pattern, heteroskedasticity, and influential points.
+
+Read [references/04-data-quality.md](references/04-data-quality.md) and method-specific references.
+
+### Step 7 — Visualize raw observations
+
+Prefer plots that expose raw measurements. In v0.1:
+
+```bash
+python scripts/scistat.py plot-group data.csv --response BET --group treatment --output bet_groups.png
+python scripts/scistat.py plot-scatter data.csv --x temperature --y BET --output temp_bet.png
+```
+
+Do not default to a bar chart of mean ± SEM when raw observations can be shown.
+
+### Step 8 — Report in scientist-readable form
+
+Use [templates/analysis-report.md](templates/analysis-report.md) and [references/12-reporting.md](references/12-reporting.md).
+
+Every inferential report should state:
+
+1. scientific question;
+2. experimental unit and sample sizes;
+3. data-quality/replication caveats;
+4. method and why it was selected;
+5. point estimate and effect size when available;
+6. confidence interval when available;
+7. p-value without binary "proved/not proved" language;
+8. post-hoc correction if used;
+9. practical/scientific interpretation;
+10. limitations and next statistical step.
+
+## MOF/materials profile
+
+Read [references/13-mof-profile.md](references/13-mof-profile.md) whenever the experiment involves MOFs, porous materials, synthesis optimization, BET, PXRD, adsorption, SEM morphology, yield, stability, or related characterization.
+
+Hard MOF rules in v0.1:
+
+- independent synthesis batch is usually the relevant replication level for synthesis claims;
+- repeated BET measurements do not create independent synthesis replicates;
+- many SEM particles from one batch do not create many independent synthesis replicates;
+- PXRD peaks/points are not independent samples;
+- failed synthesis is an experimental outcome, not automatically missing data;
+- preserve batch/date/operator/reagent-lot/instrument metadata whenever available.
+
+## Completion checks
+
+Before finalizing any analysis, verify:
+
+- [ ] experimental unit is explicit;
+- [ ] technical and independent replicates are not conflated;
+- [ ] missing/failed/outlier handling is disclosed;
+- [ ] selected method matches the scientific estimand;
+- [ ] multiplicity is handled when relevant;
+- [ ] effect size is reported when implemented;
+- [ ] uncertainty is reported when implemented;
+- [ ] plots expose raw data where appropriate;
+- [ ] interpretation does not claim causality from correlation;
+- [ ] unsupported v0.1 methods were not improvised.
+
+## Development and extension
+
+For implementation architecture, test requirements, cross-agent installation, and the v0.2-v1.0 plan, read:
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- [docs/ROADMAP.md](docs/ROADMAP.md)
+- [docs/CLAUDE_CODE_HANDOFF.md](docs/CLAUDE_CODE_HANDOFF.md)
+- [docs/TEST_STRATEGY.md](docs/TEST_STRATEGY.md)
+- [docs/PORTABILITY.md](docs/PORTABILITY.md)

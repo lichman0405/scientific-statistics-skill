@@ -1,0 +1,9 @@
+synthesis_id,treatment,batch,BET,yield
+S001,Control,B1,905,0.61
+S002,Control,B1,930,0.64
+S003,Control,B2,890,0.59
+S004,Control,B2,945,0.66
+S005,Treatment,B1,1080,0.69
+S006,Treatment,B1,1110,0.72
+S007,Treatment,B2,1045,0.68
+S008,Treatment,B2,1135,0.74

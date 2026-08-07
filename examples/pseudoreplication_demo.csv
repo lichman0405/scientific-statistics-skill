@@ -1,0 +1,7 @@
+synthesis_id,measurement_id,treatment,BET
+S001,M1,Control,900
+S001,M2,Control,907
+S001,M3,Control,895
+S002,M1,Treatment,1080
+S002,M2,Treatment,1072
+S002,M3,Treatment,1088

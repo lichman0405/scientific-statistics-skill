@@ -1,0 +1,34 @@
+{
+  "analysis": "two_independent_groups",
+  "method": "welch",
+  "response": "BET",
+  "group": "treatment",
+  "levels": [
+    "Treatment",
+    "Control"
+  ],
+  "n": {
+    "Treatment": 4,
+    "Control": 4
+  },
+  "means": {
+    "Treatment": 1092.5,
+    "Control": 917.5
+  },
+  "medians": {
+    "Treatment": 1095.0,
+    "Control": 917.5
+  },
+  "statistic": 7.607497338023294,
+  "p_value": 0.0005802779290359852,
+  "df": 5.081333683381465,
+  "mean_difference": 175.0,
+  "mean_difference_ci": [
+    116.15085947014066,
+    233.84914052985934
+  ],
+  "effect": {
+    "name": "Hedges g",
+    "value": 4.677663439630329
+  }
+}

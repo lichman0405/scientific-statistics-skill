@@ -1,0 +1,51 @@
+{
+  "analysis": "multiple_independent_groups",
+  "method": "welch_anova",
+  "response": "BET",
+  "group": "temperature",
+  "levels": [
+    "100",
+    "120",
+    "140"
+  ],
+  "n": {
+    "100": 3,
+    "120": 3,
+    "140": 3
+  },
+  "statistic": 57.09078215758412,
+  "p_value": 0.0014676306347520215,
+  "df": [
+    2.0,
+    3.797248139433703
+  ],
+  "posthoc": {
+    "method": "pairwise Welch t-tests + holm",
+    "comparisons": [
+      {
+        "group1": "100",
+        "group2": "120",
+        "statistic": -9.934726729041063,
+        "p_raw": 0.001993805436972568,
+        "effect_hedges_g": -6.4893363253706555,
+        "p_adjusted": 0.003987610873945136
+      },
+      {
+        "group1": "100",
+        "group2": "140",
+        "statistic": -8.586296628693798,
+        "p_raw": 0.001305034828430741,
+        "effect_hedges_g": -5.608545472127797,
+        "p_adjusted": 0.003915104485292223
+      },
+      {
+        "group1": "120",
+        "group2": "140",
+        "statistic": 3.1195478754730486,
+        "p_raw": 0.041871700883598484,
+        "effect_hedges_g": 2.0376801394912767,
+        "p_adjusted": 0.041871700883598484
+      }
+    ]
+  }
+}

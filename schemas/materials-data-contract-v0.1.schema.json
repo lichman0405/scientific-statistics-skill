@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Materials Experiment Row Contract v0.1",
+  "description": "Optional metadata convention; not all fields are required for every experiment.",
+  "type": "object",
+  "properties": {
+    "synthesis_id": {"type": ["string", "integer"]},
+    "sample_id": {"type": ["string", "integer", "null"]},
+    "measurement_id": {"type": ["string", "integer", "null"]},
+    "technical_replicate": {"type": ["string", "integer", "null"]},
+    "batch": {"type": ["string", "integer", "null"]},
+    "operator": {"type": ["string", "null"]},
+    "instrument": {"type": ["string", "null"]},
+    "status": {
+      "enum": ["SUCCESS", "NO_PRODUCT", "AMORPHOUS", "WRONG_PHASE", "FAILED_INSTRUMENT", "NOT_MEASURED", null]
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,15 @@
+{
+  "schema_version": "0.1",
+  "scientific_question": "Does the treatment change BET surface area relative to control?",
+  "experimental_unit": "independently prepared MOF synthesis batch",
+  "independent_n": {"Control": 4, "Treatment": 4},
+  "analysis_type": "two_independent",
+  "response": "BET",
+  "group": "treatment",
+  "method": "welch",
+  "estimand": "difference in mean BET surface area (Treatment - Control)",
+  "missing_data_policy": "complete cases for BET and treatment; no missing values in example",
+  "outlier_policy": "no automatic deletion; investigate provenance and report sensitivity if needed",
+  "multiplicity_policy": "single planned comparison; no adjustment required",
+  "warnings": []
+}

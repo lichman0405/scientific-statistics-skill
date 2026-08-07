@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.internal/scientific-statistics/analysis-plan-v0.1.schema.json",
+  "title": "Scientific Statistics Analysis Plan v0.1",
+  "type": "object",
+  "required": ["schema_version", "scientific_question", "experimental_unit", "analysis_type", "response"],
+  "properties": {
+    "schema_version": {"const": "0.1"},
+    "scientific_question": {"type": "string", "minLength": 1},
+    "experimental_unit": {"type": "string", "minLength": 1},
+    "independent_n": {
+      "oneOf": [
+        {"type": "integer", "minimum": 1},
+        {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}}
+      ]
+    },
+    "analysis_type": {
+      "enum": ["descriptive", "two_independent", "two_paired", "multi_independent", "correlation", "ols_regression"]
+    },
+    "response": {"type": "string", "minLength": 1},
+    "group": {"type": ["string", "null"]},
+    "pair_id": {"type": ["string", "null"]},
+    "predictors": {"type": "array", "items": {"type": "string"}},
+    "method": {"type": ["string", "null"]},
+    "estimand": {"type": ["string", "null"]},
+    "missing_data_policy": {"type": ["string", "null"]},
+    "outlier_policy": {"type": ["string", "null"]},
+    "multiplicity_policy": {"type": ["string", "null"]},
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "unsupported_requested_features": {"type": "array", "items": {"type": "string"}}
+  },
+  "additionalProperties": true
+}

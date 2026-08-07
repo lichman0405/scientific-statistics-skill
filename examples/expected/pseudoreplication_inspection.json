@@ -1,0 +1,74 @@
+{
+  "n_rows": 6,
+  "n_columns": 4,
+  "duplicated_rows": 0,
+  "columns": [
+    {
+      "name": "synthesis_id",
+      "dtype": "object",
+      "missing": 0,
+      "missing_fraction": 0.0,
+      "unique": 2
+    },
+    {
+      "name": "measurement_id",
+      "dtype": "object",
+      "missing": 0,
+      "missing_fraction": 0.0,
+      "unique": 3
+    },
+    {
+      "name": "treatment",
+      "dtype": "object",
+      "missing": 0,
+      "missing_fraction": 0.0,
+      "unique": 2
+    },
+    {
+      "name": "BET",
+      "dtype": "int64",
+      "missing": 0,
+      "missing_fraction": 0.0,
+      "unique": 6,
+      "numeric": {
+        "min": 895.0,
+        "max": 1088.0,
+        "mean": 990.3333333333334,
+        "median": 989.5,
+        "std": 98.42899301865617,
+        "iqr": 176.25,
+        "iqr_outlier_count": 0
+      }
+    }
+  ],
+  "candidates": {
+    "categorical": [
+      "synthesis_id",
+      "measurement_id",
+      "treatment"
+    ],
+    "identifier_like": [
+      "synthesis_id",
+      "measurement_id"
+    ],
+    "replicate_like": [
+      "measurement_id"
+    ],
+    "numeric": [
+      "BET"
+    ]
+  },
+  "risks": [
+    {
+      "severity": "critical-review",
+      "code": "PSEUDOREPLICATION_RISK",
+      "message": "'synthesis_id' repeats for 2 identifier values. Confirm whether rows are independent synthesis units or nested/technical measurements before inferential testing."
+    },
+    {
+      "severity": "review",
+      "code": "NO_BATCH_FIELD_DETECTED",
+      "message": "No obvious batch/operator/instrument field detected. For materials experiments, verify whether batch metadata exist outside this table."
+    }
+  ],
+  "hard_guardrail": "Do not infer statistical independence from row count alone."
+}

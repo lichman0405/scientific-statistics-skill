@@ -1,0 +1,20 @@
+[project]
+name = "scientific-statistics-skill"
+version = "0.1.0"
+description = "Deterministic statistics helpers bundled with a portable Agent Skill"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=2.0,<3",
+  "pandas>=2.2,<4",
+  "scipy>=1.15,<2",
+  "statsmodels>=0.14.5,<0.15",
+  "matplotlib>=3.8,<4",
+  "openpyxl>=3.1,<4",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10"]
+
+[tool.pytest.ini_options]
+pythonpath = ["scripts"]
+testpaths = ["tests"]
