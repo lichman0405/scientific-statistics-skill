@@ -5,6 +5,8 @@ import argparse
 from .compare import compare_multiple, compare_two_independent, compare_two_paired
 from .correlation import correlate
 from .descriptive import summarize
+from .hierarchy import from_dataframe as hierarchy_from_dataframe
+from .hierarchy import validate as hierarchy_validate
 from .io import load_table
 from .plots import group_plot, scatter_plot
 from .qc import inspect_dataframe
@@ -64,11 +66,63 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--x", required=True)
     sp.add_argument("--y", required=True)
     sp.add_argument("--output", required=True)
+
+    sp = sub.add_parser("hierarchy")
+    add_input(sp)
+    sp.add_argument("--id-column")
+    sp.add_argument("--synthesis-column")
+    sp.add_argument("--sample-column")
+    sp.add_argument("--measurement-column")
+    sp.add_argument("--replicate-type-column")
+    sp.add_argument("--batch-column")
+    sp.add_argument("--operator-column")
+    sp.add_argument("--instrument-column")
+    sp.add_argument("--response-column")
+    sp.add_argument("--time-column")
+    sp.add_argument("--cycle-column")
+    sp.add_argument("--status-column")
     return p
+
+
+def _handle_hierarchy(args) -> dict:
+    """Route hierarchy command to JSON validation or DataFrame builder."""
+    import json
+    from pathlib import Path
+
+    ext = Path(args.file).suffix.lower()
+    if ext == ".json":
+        with open(args.file, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+        observations = payload.get("observations", payload if isinstance(payload, list) else [])
+        return hierarchy_validate(observations)
+
+    # Tabular input — use from_dataframe
+    df = load_table(args.file, getattr(args, "sheet", None))
+    return hierarchy_from_dataframe(
+        df,
+        id_column=args.id_column,
+        synthesis_column=args.synthesis_column,
+        sample_column=args.sample_column,
+        measurement_column=args.measurement_column,
+        replicate_type_column=args.replicate_type_column,
+        batch_column=args.batch_column,
+        operator_column=args.operator_column,
+        instrument_column=args.instrument_column,
+        response_column=args.response_column,
+        time_column=args.time_column,
+        cycle_column=args.cycle_column,
+        status_column=args.status_column,
+    )
 
 
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
+
+    if args.command == "hierarchy":
+        payload = _handle_hierarchy(args)
+        print(emit_json(payload, getattr(args, "output", None)))
+        return 0
+
     df = load_table(args.file, getattr(args, "sheet", None))
 
     if args.command == "inspect":

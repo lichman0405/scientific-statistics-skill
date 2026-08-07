@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.internal/scientific-statistics/hierarchy-v0.2.schema.json",
+  "title": "Experimental Hierarchy Schema v0.2",
+  "description": "Describes the nested experimental structure for hierarchical data — synthesis batches, samples, measurements, and sub-observations. A sub-observation is never an independent experimental replicate.",
+  "type": "object",
+  "required": ["schema_version", "observations"],
+  "properties": {
+    "schema_version": {"const": "0.2"},
+    "experiment_id": {"type": "string"},
+    "description": {"type": "string"},
+    "observations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["observation_id", "level"],
+        "properties": {
+          "observation_id": {
+            "type": ["string", "integer"],
+            "description": "Unique identifier for this observation within the experiment."
+          },
+          "level": {
+            "type": "string",
+            "enum": ["experiment", "synthesis_batch", "sample", "measurement", "sub_observation"],
+            "description": "The hierarchy level of this observation."
+          },
+          "parent_id": {
+            "type": ["string", "integer", "null"],
+            "description": "The observation_id of the parent in the hierarchy. Must be null for experiment level."
+          },
+          "synthesis_id": {
+            "type": ["string", "integer", "null"],
+            "description": "The synthesis batch this observation ultimately belongs to."
+          },
+          "sample_id": {
+            "type": ["string", "integer", "null"],
+            "description": "Physical sample/aliquot identifier."
+          },
+          "measurement_id": {
+            "type": ["string", "integer", "null"],
+            "description": "Individual measurement/instrument-run identifier."
+          },
+          "replicate_type": {
+            "type": ["string", "null"],
+            "enum": ["independent", "technical", "unknown", null],
+            "description": "Whether this observation is an independent experimental replicate, a technical/measurement replicate, or unknown. 'unknown' triggers NEEDS_EXPERIMENTAL_UNIT_CONFIRMATION."
+          },
+          "batch_id": {
+            "type": ["string", "integer", "null"],
+            "description": "Processing batch, reagent lot, or instrument-run batch."
+          },
+          "operator": {
+            "type": ["string", "null"],
+            "description": "Operator who performed the measurement or synthesis."
+          },
+          "instrument": {
+            "type": ["string", "null"],
+            "description": "Instrument used for the measurement."
+          },
+          "time_point": {
+            "type": ["number", "null"],
+            "description": "Time point for repeated measures (reserved for v0.2 repeated-measures module)."
+          },
+          "cycle": {
+            "type": ["integer", "null"],
+            "description": "Cycle number for repeated measures (reserved for v0.2 repeated-measures module)."
+          },
+          "response": {
+            "type": ["number", "null"],
+            "description": "Numeric response value for this observation."
+          },
+          "value": {
+            "description": "Generic value field for non-numeric or auxiliary data."
+          },
+          "status": {
+            "type": ["string", "null"],
+            "enum": ["SUCCESS", "NO_PRODUCT", "AMORPHOUS", "WRONG_PHASE", "FAILED_INSTRUMENT", "NOT_MEASURED", null],
+            "description": "Experimental outcome status. Failed synthesis rows must be preserved."
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}
