@@ -13,6 +13,14 @@ from .mixed import compare_nested_fixed_effect_models, fit_mixed_model, validate
 from .plots import group_plot, scatter_plot
 from .qc import inspect_dataframe
 from .regression import ols_regression
+from .repeated import (
+    compare_two_paired_occasions,
+    fit_friedman,
+    fit_repeated_anova,
+    fit_repeated_lmm,
+    inspect_repeated_structure,
+    recommend_repeated_method,
+)
 from .utils import emit_json
 
 
@@ -99,6 +107,20 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--validate-only", action="store_true", dest="validate_only", help="Only validate, do not fit")
     sp.add_argument("--compare", action="store_true", help="Compare nested models (requires --reduced-fixed-effects)")
     sp.add_argument("--reduced-fixed-effects", nargs="*", default=None, dest="reduced_fixed_effects", help="Reduced fixed effects for nested comparison")
+
+    sp = sub.add_parser("repeated")
+    add_input(sp)
+    sp.add_argument("--response", required=True, help="Numeric response column")
+    sp.add_argument("--occasion", required=True, help="Occasion / time column")
+    sp.add_argument("--experimental-unit", default="experimental_unit_id", help="Experimental unit column (default: experimental_unit_id)")
+    sp.add_argument("--treatment", default=None, help="Treatment column for treatment x time designs")
+    sp.add_argument("--independence-status", default="assumed", choices=["confirmed", "assumed", "needs_confirmation"])
+    sp.add_argument("--method", default="recommend", choices=["recommend", "inspect", "paired_t", "wilcoxon", "rm_anova", "friedman", "lmm"], help="Analysis method (default: recommend)")
+    sp.add_argument("--aggregation", default="none", choices=["none", "mean", "median"], help="Technical replicate aggregation (default: none)")
+    sp.add_argument("--occasion-levels", nargs=2, default=None, help="Two occasion levels for paired analysis")
+    sp.add_argument("--confidence-level", type=float, default=0.95, help="Confidence level for paired CI (default: 0.95)")
+    sp.add_argument("--occasion-numeric", action="store_true", default=False, help="Treat occasion as numeric continuous")
+    sp.add_argument("--random-slope", default=None, help="Random slope column for LMM")
 
     sp = sub.add_parser("hierarchy")
     add_input(sp)
@@ -222,6 +244,75 @@ def _handle_mixed(args) -> dict:
     )
 
 
+def _handle_repeated(args) -> dict:
+    """Route repeated command to inspection, recommendation, or fitting."""
+    df = load_table(args.file, getattr(args, "sheet", None))
+
+    if args.method == "inspect":
+        return inspect_repeated_structure(
+            df,
+            experimental_unit=args.experimental_unit,
+            occasion=args.occasion,
+            response=args.response,
+            treatment=args.treatment,
+            independence_status=args.independence_status,
+        )
+
+    if args.method == "recommend":
+        return recommend_repeated_method(
+            df,
+            experimental_unit=args.experimental_unit,
+            occasion=args.occasion,
+            response=args.response,
+            treatment=args.treatment,
+            independence_status=args.independence_status,
+        )
+
+    if args.method in ("paired_t", "wilcoxon"):
+        return compare_two_paired_occasions(
+            df,
+            experimental_unit=args.experimental_unit,
+            occasion=args.occasion,
+            response=args.response,
+            occasion_levels=args.occasion_levels,
+            method=args.method,
+            aggregation=args.aggregation,
+            confidence=getattr(args, "confidence_level", 0.95),
+        )
+
+    if args.method == "rm_anova":
+        return fit_repeated_anova(
+            df,
+            experimental_unit=args.experimental_unit,
+            occasion=args.occasion,
+            response=args.response,
+            aggregation=args.aggregation,
+        )
+
+    if args.method == "friedman":
+        return fit_friedman(
+            df,
+            experimental_unit=args.experimental_unit,
+            occasion=args.occasion,
+            response=args.response,
+            aggregation=args.aggregation,
+        )
+
+    if args.method == "lmm":
+        return fit_repeated_lmm(
+            df,
+            experimental_unit=args.experimental_unit,
+            occasion=args.occasion,
+            response=args.response,
+            occasion_numeric=args.occasion_numeric,
+            random_slope=args.random_slope,
+            treatment=args.treatment,
+            independence_status=args.independence_status,
+        )
+
+    return {"error": f"Unknown repeated method: {args.method}"}
+
+
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
 
@@ -237,6 +328,11 @@ def main(argv=None) -> int:
 
     if args.command == "mixed":
         payload = _handle_mixed(args)
+        print(emit_json(payload, getattr(args, "output", None)))
+        return 0
+
+    if args.command == "repeated":
+        payload = _handle_repeated(args)
         print(emit_json(payload, getattr(args, "output", None)))
         return 0
 

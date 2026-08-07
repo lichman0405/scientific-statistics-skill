@@ -354,6 +354,73 @@ This produces:
 Bland-Altman, DOE, Bayesian optimization, multiple crossed random effects,
 and compound-symmetry / autoregressive covariance structures.
 
+### Step 10 — Analyze repeated measures (v0.2 Phase 4)
+
+When data has repeated observations across occasions on the same experimental
+units, use the repeated-measures decision and analysis layer:
+
+```bash
+# Inspect repeated structure
+python scripts/scistat.py repeated data.csv --response BET --occasion time \
+  --experimental-unit synthesis_id --method inspect
+
+# Get method recommendation
+python scripts/scistat.py repeated data.csv --response BET --occasion time \
+  --experimental-unit synthesis_id --method recommend
+
+# Paired comparison (2 occasions)
+python scripts/scistat.py repeated data.csv --response BET --occasion time \
+  --method paired_t --aggregation mean
+
+# RM-ANOVA with sphericity diagnostics (≥3 occasions)
+python scripts/scistat.py repeated data.csv --response BET --occasion time \
+  --method rm_anova
+
+# Friedman test (non-parametric, ≥3 occasions)
+python scripts/scistat.py repeated data.csv --response BET --occasion time \
+  --method friedman
+
+# LMM for repeated measures (reuses mixed.py)
+python scripts/scistat.py repeated data.csv --response BET --occasion time \
+  --method lmm --occasion-numeric --random-slope time
+
+# Treatment × time interaction
+python scripts/scistat.py repeated data.csv --response BET --occasion time \
+  --treatment condition --method lmm
+```
+
+This produces:
+- `structure_summary`: experimental units, occasions, completeness, balance, technical replicates
+- `decision` (via recommend): candidate methods, preferred method, blocked methods, reasoning codes, assumptions to confirm
+- `paired` (via paired_t/wilcoxon): n_pairs, mean/median difference, CI, effect size, direction
+- `anova` (via rm_anova): F-value, p (uncorrected + GG/HF corrected), partial eta squared, sphericity diagnostics (Mauchly's W, GG epsilon, HF epsilon)
+- `friedman`: statistic, p-value, n blocks, Kendall's W
+- `lmm`: full mixed-model output with repeated-measures provenance
+
+**Hard rules for repeated measures**:
+
+1. Technical replicates must be explicitly aggregated (mean/median) before
+   classical paired/RM-ANOVA/Friedman analysis. LMM can model at measurement
+   level but must acknowledge nested structure.
+2. Per-timepoint separate t-tests are NOT a valid primary analysis for
+   treatment × time designs. Use treatment × time interaction models.
+3. Sphericity-violated RM-ANOVA must report Greenhouse-Geisser corrected
+   p-values as the primary result, not uncorrected.
+4. Missing occasions must be explicitly reported; incomplete units must not
+   be silently dropped. LMM is preferred when missingness is substantial.
+5. Method selection must NOT be based on mechanical normality-test routing
+   (Shapiro → paired-t else Wilcoxon; Shapiro → RM-ANOVA else Friedman).
+   Selection is based on experimental structure, measurement scale, and
+   scientific estimand.
+6. Time representation (categorical vs numeric) must be explicitly chosen;
+   Python never decides automatically.
+7. All inferential analyses are blocked when independence_status is
+   `needs_confirmation`.
+8. Classical paired/RM/Friedman methods are blocked when technical replicates
+   exist and no aggregation is specified.
+
+Read [references/15-repeated-measures.md](references/15-repeated-measures.md) for the full repeated-measures decision model.
+
 ## MOF/materials profile
 
 Read [references/13-mof-profile.md](references/13-mof-profile.md) whenever the experiment involves MOFs, porous materials, synthesis optimization, BET, PXRD, adsorption, SEM morphology, yield, stability, or related characterization.

@@ -255,6 +255,66 @@ Key Phase 3.1 corrections:
 - Scale-aware convergence diagnostics (eigenvalue ratios, not absolute thresholds)
 - All NaN/Infinity sanitized to null for strict JSON compliance
 
+## v0.2 Phase 4 — Repeated Measures
+
+When the same experimental unit is measured at multiple occasions (time points,
+cycles, conditions), those observations are repeated measures — correlated
+within-unit observations, not independent samples.
+
+### Key concepts
+
+- **Experimental unit**: the independently replicated entity (e.g. synthesis batch)
+- **Occasion**: the repeated-measure time/condition (e.g. Day0, Cycle 5)
+- **Technical replicate**: multiple measurements at the same unit × occasion
+
+### Structural rules
+
+1. `n_units` ≠ `n_rows` — a dataset with 5 batches × 4 time points = 20
+   observations, but only 5 experimental units
+2. Technical replicates do NOT create new experimental units or new occasions
+3. Incomplete units (missing occasions) must be explicitly counted and reported
+4. Classical paired/RM-ANOVA/Friedman require complete cases; LMM can use all
+   available data under MAR
+
+### Decision rules (summary)
+
+| Condition | Primary recommendation |
+|---|---|
+| 2 occasions, complete pairs | Paired t-test or Wilcoxon |
+| ≥3 balanced complete occasions | RM-ANOVA / Friedman / LMM |
+| Missing occasions | LMM preferred |
+| Irregular time spacing | LMM preferred |
+| Treatment × time | LMM preferred (interaction model) |
+| Technical replicates unresolved | Classical methods blocked |
+| Independence not confirmed | All inferential blocked |
+
+### Method selection is structural, not normality-test-driven
+
+The decision engine does NOT select methods based on:
+```
+if Shapiro(occasion1).p > .05 and Shapiro(occasion2).p > .05 → paired t
+else → Wilcoxon
+```
+
+It selects based on experimental structure, measurement scale, and scientific
+estimand. The Agent/user makes the final method choice.
+
+### CLI
+
+```bash
+# Inspect
+python scripts/scistat.py repeated data.csv --response BET --occasion time \
+  --experimental-unit synthesis_id --method inspect
+# Recommend
+python scripts/scistat.py repeated data.csv --response BET --occasion time \
+  --experimental-unit synthesis_id --method recommend
+# Fit
+python scripts/scistat.py repeated data.csv --response BET --occasion time \
+  --method paired_t --aggregation mean
+```
+
+See `references/15-repeated-measures.md` for the complete repeated-measures model.
+
 ## Stop conditions
 
 Do not inferentially analyze when:

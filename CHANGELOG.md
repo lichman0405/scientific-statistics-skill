@@ -1,6 +1,31 @@
 # Changelog
 
-## Unreleased — v0.2 Phase 1 + Phase 1.1 + Phase 2 + Phase 2.1 + Phase 3 + Phase 3.1 + Phase 3.2
+## Unreleased — v0.2 Phase 1 + Phase 1.1 + Phase 2 + Phase 2.1 + Phase 3 + Phase 3.1 + Phase 3.2 + Phase 4
+
+### Phase 4 — Repeated Measures Decision & Analysis
+
+- Added `scripts/scistat_skill/repeated.py` — deterministic repeated-measures inspection, recommendation, and analysis.
+- **Structure inspection** (`inspect_repeated_structure()`): identifies experimental units, occasions, technical replicates, completeness, balance, time type (numeric/categorical, equal spacing), duplicate (unit, occasion) records, independence status.
+- **Decision engine** (`recommend_repeated_method()`): deterministic method recommendation based on structural rules (RMD1–RMD7), not mechanical normality-test routing. Outputs structured reasoning codes, not natural-language advice.
+  - RMD1: 2 occasions + complete pairs → paired analysis candidate
+  - RMD2: ≥3 balanced complete occasions → RM-ANOVA/Friedman/LMM candidates
+  - RMD3: Missing occasions → LMM preferred
+  - RMD4: Irregular numeric time → LMM preferred
+  - RMD5: Treatment × time → LMM preferred (interaction model)
+  - RMD6: Technical replicates unresolved → classical methods blocked
+  - RMD7: Independence needs confirmation → all inferential blocked
+- **Paired two-occasion** (`compare_two_paired_occasions()`): paired t-test and Wilcoxon signed-rank. Outputs n_pairs, mean/median difference, CI, Cohen's dz, direction, incomplete unit count. Numerical verification against scipy.
+- **RM-ANOVA** (`fit_repeated_anova()`): uses statsmodels AnovaRM. Outputs F-value, uncorrected p, GG/HF corrected p, partial eta squared, complete/incomplete unit counts.
+  - **Sphericity diagnostics**: Mauchly's test (W, chi², df, p-value), Greenhouse-Geisser epsilon, Huynh-Feldt epsilon. Implemented using standard formulas from Rencher & Schaalje (2008). Validated against mathematical properties (bounds, monotonicity). Marked as functionally correct but without independent golden-test validation.
+  - Sphericity violation → GG-corrected p flagged as primary result.
+- **Friedman test** (`fit_friedman()`): uses scipy.stats.friedmanchisquare. Outputs statistic, p-value, n blocks, Kendall's W effect size. CI explicitly noted as unavailable. Numerical verification against scipy.
+- **LMM reuse** (`fit_repeated_lmm()`): wraps existing `fit_mixed_model()` from mixed.py with repeated-measures provenance. No re-implementation of mixed-model internals. Supports categorical/numeric time, treatment × time, random slopes.
+- **Technical replicate aggregation policy**: Explicit mean/median aggregation required before classical paired/RM-ANOVA/Friedman. LMM can model at measurement level. Never silently auto-selects aggregation.
+- **Hard rules**: No mechanical normality-test routing; per-timepoint t-tests blocked as primary analysis; time representation (categorical vs numeric) chosen by user, not Python; missing occasions explicitly reported; sphericity-violated RM-ANOVA must report GG-corrected p as primary.
+- Added `repeated` CLI subcommand with `--method` (recommend/inspect/paired_t/wilcoxon/rm_anova/friedman/lmm), `--occasion`, `--experimental-unit`, `--treatment`, `--aggregation`, `--occasion-numeric`, `--random-slope`, `--confidence-level`.
+- 82 new tests covering: structure inspection (12), orthonormal contrast matrix (4), Mauchly/GG/HF sphericity (10), paired two-occasion (12), RM-ANOVA (10), Friedman (8), LMM reuse (6), decision engine (9), unit invariance (2), decision edge cases (2), MOF scenarios (4), no-normality-routing (1), plus numerical verifications against scipy and statsmodels.
+- Updated reference docs: new `references/15-repeated-measures.md` (comprehensive repeated-measures model), SKILL.md (Step 10), CHANGELOG.md (this entry), 14-safety-guardrails.md (guardrails #41–#47), 13-mof-profile.md (MOF repeated scenarios RM-MOF1–5), 01-experimental-unit.md (repeated measures section).
+- All 284 tests (17 v0.1 + 42 hierarchy + 60 batch-check + 83 mixed + 82 repeated) passing.
 
 ### Phase 3.2 — Unit-Invariant Random-Effects Diagnostics
 

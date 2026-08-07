@@ -233,6 +233,72 @@ dropped.
 - Never interpret BLUPs as "true batch effects" without shrinkage caveat
 - **Unit-invariant diagnostics**: All singularity/boundary classifications use unit-invariant measures — correlation matrix eigenvalues, standardized q_j contributions, and |ρ| from R. Changing predictor units (e.g., hours to days) or response units (e.g., m²/g to cm²/g) does not change classification. Raw covariance eigenvalues are descriptive-only, not used for classification.
 
+## v0.2 Repeated Measures (Phase 4)
+
+### MOF repeated-measures scenarios
+
+#### RM-MOF1 — Water stability
+
+One synthesis batch measured at 0h, 6h, 24h, 72h. Response: BET retention
+or PXRD-derived scalar. These are 4 repeated observations on 1 unit, NOT
+4 independent samples.
+
+```bash
+scistat repeated data.csv --response BET_retention --occasion time \
+  --experimental-unit synthesis_id --method recommend
+```
+
+#### RM-MOF2 — Adsorption cycling
+
+5 material batches, each cycled 20 times. Response: adsorption capacity.
+20 cycles × 5 batches = 100 observations, but only 5 experimental units.
+
+Cycles are repeated measures; they are NOT independent observations.
+
+#### RM-MOF3 — Degradation with missing measurements
+
+Multiple independent synthesis batches, different time points, some missing
+measurements (e.g., sample lost, instrument failure). LMM preferred because
+it uses all available data under MAR.
+
+```bash
+scistat repeated data.csv --response crystallinity --occasion time \
+  --experimental-unit synthesis_id --method lmm --occasion-numeric
+```
+
+#### RM-MOF4 — Treatment × time stability
+
+Different synthesis conditions × (0h, 24h, 72h). Core question: does the
+condition effect change over time? → condition × time interaction.
+
+```bash
+scistat repeated data.csv --response BET --occasion time \
+  --treatment condition --method lmm
+```
+
+#### RM-MOF5 — Technical characterization replicates
+
+Each synthesis × time has 3 technical (BET) measurements. These must be
+aggregated (mean/median) before classical repeated analysis. LMM can model
+at measurement level but must acknowledge the nested structure.
+
+```bash
+# Aggregated classical approach
+scistat repeated data.csv --response BET --occasion time \
+  --method rm_anova --aggregation mean
+
+# Or LMM at measurement level
+scistat repeated data.csv --response BET --occasion time --method lmm
+```
+
+### MOF repeated-measures guardrails
+
+- Technical BET replicates at the same (batch, time) are NOT independent longitudinal observations
+- Per-timepoint BET t-tests for treatment × time are NOT a valid primary analysis
+- Incomplete degradation measurements must be explicitly reported, not silently dropped
+- Adsorption cycles are repeated measures, not independent samples — n_units ≠ n_rows
+- Failed syntheses at specific time points must be tracked with reason (FAILED, NO_PRODUCT), not merged with ordinary missing data
+
 ### Phase 3.1 corrections for MOF analysis
 
 - **Design matrix rank**: Always checked on the actual expanded design matrix (after
