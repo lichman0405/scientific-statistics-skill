@@ -49,3 +49,11 @@ Treat these as release-blocking mistakes.
 45. Mechanically selecting paired/RM-ANOVA/Friedman based on normality-test p-values — method selection is based on experimental structure, measurement scale, scientific estimand, and robustness requirements, not a Shapiro-Wilk routing table.
 46. Treating technical replicates (multiple measurements on the same unit at the same occasion) as new repeated-measure occasions or independent observations, without explicit aggregation — classical methods require one value per (unit, occasion); unaggregated technical replicates must block the analysis.
 47. Using time as continuous numeric in a model when the scientific question is about discrete categorical conditions — Python never decides categorical vs numeric; the Agent/user must specify based on the scientific estimand.
+48. Auto-selecting an ICC variant (ICC(1,1) vs ICC(A,1) vs ICC(C,1)) — all six variants must be returned; the user/Agent must choose based on the scientific question. Python never picks one.
+49. Classifying ICC values as "poor", "moderate", "good", or "excellent" — ICCs are reported as estimates with CIs; no automatic reliability classification is applied.
+50. Reporting only Pearson r or ICC(C,1) and claiming two measurement methods agree — correlation is not agreement. Bland–Altman analysis is the primary tool for method agreement questions.
+51. Concluding that two methods agree from a non-significant t-test of Bland–Altman bias — absence of significant bias is NOT proof of agreement. Report LoA boundaries and their CIs.
+52. Computing CV on non-ratio-scale data — CV requires a meaningful zero and all-positive values. Translation-invariance failure (CV changes when a constant is added) must be documented.
+53. Applying classical ICC to incomplete or unbalanced target × rater designs — missing cells require either `nan_policy="omit"` (listwise deletion) or switching to variance-component ICC.
+54. Running Bland–Altman on repeated measurements per (target, method) without explicit aggregation — standard Bland–Altman requires one independent pair per target. Repeated measurements block the analysis unless aggregation is specified.
+55. Conflating repeatability (within-unit), reproducibility (between-unit), reliability (ICC), and agreement (Bland–Altman) — these are distinct statistical questions requiring distinct tools.

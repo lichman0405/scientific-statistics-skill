@@ -21,6 +21,15 @@ from .repeated import (
     inspect_repeated_structure,
     recommend_repeated_method,
 )
+from .reproducibility import (
+    bland_altman_agreement,
+    compute_cv,
+    compute_icc,
+    compute_variance_component_icc,
+    estimate_variance_components,
+    inspect_reproducibility_structure,
+    recommend_reproducibility_method,
+)
 from .utils import emit_json
 
 
@@ -122,6 +131,26 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--occasion-numeric", action="store_true", default=False, help="Treat occasion as numeric continuous (shortcut for --occasion-representation continuous)")
     sp.add_argument("--occasion-representation", default="unspecified", choices=["categorical", "continuous", "unspecified"], help="Scientific representation of occasion: categorical (discrete labels) or continuous (numeric quantity). Python never auto-decides. (default: unspecified)")
     sp.add_argument("--random-slope", default=None, help="Random slope column for LMM")
+
+    sp = sub.add_parser("reproducibility")
+    add_input(sp)
+    sp.add_argument("--response", required=True, help="Numeric response column")
+    sp.add_argument("--experimental-unit", default="experimental_unit_id", help="Experimental unit column (default: experimental_unit_id)")
+    sp.add_argument("--target", default=None, help="Target / subject column (for ICC, Bland-Altman)")
+    sp.add_argument("--rater", default=None, help="Rater / method / session column (for ICC)")
+    sp.add_argument("--method-column", default=None, dest="method_column", help="Method / instrument column (for Bland-Altman)")
+    sp.add_argument("--operator", default=None, help="Operator column")
+    sp.add_argument("--instrument", default=None, help="Instrument column")
+    sp.add_argument("--method", default="recommend", choices=["recommend", "inspect", "variance_decomposition", "vc_icc", "classical_icc", "cv", "bland_altman"], help="Analysis method (default: recommend)")
+    sp.add_argument("--aggregation", default="none", choices=["none", "mean", "median"], help="Technical replicate aggregation (default: none)")
+    sp.add_argument("--method-a", default=None, dest="method_a", help="Method A label (for Bland-Altman)")
+    sp.add_argument("--method-b", default=None, dest="method_b", help="Method B label (for Bland-Altman)")
+    sp.add_argument("--nan-policy", default="raise", choices=["raise", "omit"], help="NaN handling (default: raise)")
+    sp.add_argument("--scale-type", default="unknown", choices=["ratio", "unknown"], help="Scale type (default: unknown)")
+    sp.add_argument("--acceptable-lower", type=float, default=None, help="User-defined acceptable lower bound (Bland-Altman)")
+    sp.add_argument("--acceptable-upper", type=float, default=None, help="User-defined acceptable upper bound (Bland-Altman)")
+    sp.add_argument("--measurement", default=None, help="Column identifying individual measurement replicates")
+    sp.add_argument("--independence-status", default="assumed", choices=["confirmed", "assumed", "needs_confirmation"])
 
     sp = sub.add_parser("hierarchy")
     add_input(sp)
@@ -321,6 +350,101 @@ def _handle_repeated(args) -> dict:
     return {"error": f"Unknown repeated method: {args.method}"}
 
 
+def _handle_reproducibility(args) -> dict:
+    """Route reproducibility command to inspection, recommendation, or analysis."""
+    df = load_table(args.file, getattr(args, "sheet", None))
+
+    if args.method == "inspect":
+        return inspect_reproducibility_structure(
+            df,
+            experimental_unit=args.experimental_unit,
+            target=args.target,
+            response=args.response,
+            method_column=args.method_column,
+            instrument=args.instrument,
+            operator=args.operator,
+            independence_status=args.independence_status,
+        )
+
+    if args.method == "recommend":
+        return recommend_reproducibility_method(
+            df,
+            experimental_unit=args.experimental_unit,
+            target=args.target,
+            response=args.response,
+            method_column=args.method_column,
+            measurement=args.measurement,
+            instrument=args.instrument,
+            independence_status=args.independence_status,
+        )
+
+    if args.method == "variance_decomposition":
+        return estimate_variance_components(
+            df,
+            experimental_unit=args.experimental_unit,
+            response=args.response,
+            independence_status=args.independence_status,
+            scale_type=args.scale_type,
+        )
+
+    if args.method == "vc_icc":
+        return compute_variance_component_icc(
+            df,
+            experimental_unit=args.experimental_unit,
+            response=args.response,
+            independence_status=args.independence_status,
+            scale_type=args.scale_type,
+        )
+
+    if args.method == "classical_icc":
+        if args.target is None or args.rater is None:
+            return {
+                "error": "--target and --rater are required for classical ICC",
+                "status": "invalid",
+            }
+        return compute_icc(
+            df,
+            target=args.target,
+            rater=args.rater,
+            response=args.response,
+            nan_policy=args.nan_policy,
+        )
+
+    if args.method == "cv":
+        return compute_cv(
+            df,
+            experimental_unit=args.experimental_unit,
+            response=args.response,
+            scale_type=args.scale_type,
+            overall=True,
+        )
+
+    if args.method == "bland_altman":
+        if args.target is None or args.method_column is None:
+            return {
+                "error": "--target and --method-column are required for Bland-Altman",
+                "status": "invalid",
+            }
+        if args.method_a is None or args.method_b is None:
+            return {
+                "error": "--method-a and --method-b are required for Bland-Altman",
+                "status": "invalid",
+            }
+        return bland_altman_agreement(
+            df,
+            target=args.target,
+            method_column=args.method_column,
+            method_a=args.method_a,
+            method_b=args.method_b,
+            response=args.response,
+            aggregation=args.aggregation,
+            acceptable_lower=args.acceptable_lower,
+            acceptable_upper=args.acceptable_upper,
+        )
+
+    return {"error": f"Unknown reproducibility method: {args.method}"}
+
+
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
 
@@ -341,6 +465,11 @@ def main(argv=None) -> int:
 
     if args.command == "repeated":
         payload = _handle_repeated(args)
+        print(emit_json(payload, getattr(args, "output", None)))
+        return 0
+
+    if args.command == "reproducibility":
+        payload = _handle_reproducibility(args)
         print(emit_json(payload, getattr(args, "output", None)))
         return 0
 

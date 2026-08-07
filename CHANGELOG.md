@@ -1,6 +1,27 @@
 # Changelog
 
-## Unreleased — v0.2 Phase 1 + Phase 1.1 + Phase 2 + Phase 2.1 + Phase 3 + Phase 3.1 + Phase 3.2 + Phase 4 + Phase 4.1
+## Unreleased — v0.2 Phase 1 + Phase 1.1 + Phase 2 + Phase 2.1 + Phase 3 + Phase 3.1 + Phase 3.2 + Phase 4 + Phase 4.1 + Phase 5
+
+### Phase 5 — Reproducibility, Reliability & Agreement
+
+- **New module**: `scripts/scistat_skill/reproducibility.py` — deterministic reproducibility inspection, recommendation, and analysis.
+- **Variance decomposition** (`estimate_variance_components()`): two-level random intercept via statsmodels MixedLM. Estimates between-unit, within-unit, and total variance.
+- **VC-ICC** (`compute_variance_component_icc()`): ICC_VC = σ_between² / (σ_between² + σ_within²). Not the same estimand as classical ICC.
+- **Classical ICC family** (`compute_icc()`): ICC(1,1), ICC(A,1), ICC(C,1), ICC(1,k), ICC(A,k), ICC(C,k) following McGraw & Wong (1996). Two-way ANOVA-based formulas with CI (F-based for ICC(1)/ICC(C), Satterthwaite for ICC(A)). **All six variants always returned. No auto-selection. No "poor/good/excellent" classification.**
+  - **Golden validation**: All six ICC variants match pingouin 0.6.1 Wine dataset (8 wines × 4 judges) to ≥7 decimal places. CIs validated against pingouin.
+  - Systematic rater bias detection when rater means differ substantially.
+  - `nan_policy="omit"` for listwise deletion; `nan_policy="raise"` (default) for blocking.
+- **CV** (`compute_cv()`): overall, per-unit, pooled within, between. With ratio-scale requirement and invariance tests (translation-non-invariant, scale×1000 invariant).
+- **Bland–Altman agreement** (`bland_altman_agreement()`): bias, LoA with CI for mean difference and CI for LoA bounds, heteroscedasticity check, acceptable bounds comparision. **Pearson r reported with explicit "correlation is not agreement" caveat. t-test of zero bias reported with "p > 0.05 does not prove agreement" caveat.**
+  - **Golden validation**: All Bland–Altman values match pingouin 0.6.1 blandaltman dataset (30 paired observations) to ≥7 decimal places.
+  - Repeated measurements must be explicitly aggregated (mean/median) before analysis; otherwise blocked.
+- **Structure inspection** (`inspect_reproducibility_structure()`): identifies experimental units, targets, technical replicates, balance, completeness, missing cells, methods, instruments, operators, nesting patterns.
+- **Decision engine** (`recommend_reproducibility_method()`): deterministic reproducibility method recommendation with REP1–REP6 rules. No auto-selection of ICC variant. No auto-classification of reliability levels.
+- **MOF scenarios** (REP-MOF1–REP-MOF5): BET repeatability, BET instrument comparison, nested operator reproducibility, incomplete rating matrix, XRD pattern comparison.
+- **New CLI**: `scistat reproducibility` subcommand with methods: inspect, recommend, variance_decomposition, vc_icc, classical_icc, cv, bland_altman.
+- **New reference**: `references/16-reproducibility-agreement.md` — comprehensive reproducibility/reliability/agreement model.
+- 66 new tests: structure inspection (8), variance decomposition (3), VC-ICC (2), classical ICC golden validation + edge cases (16), CV (9), Bland–Altman golden validation + edge cases (11), decision engine REP rules (8), MOF scenarios (5), invariance tests (3).
+- Updated: `SKILL.md` (Step 11), `CHANGELOG.md` (this entry), references (safety guardrails, MOF profile).
 
 ### Phase 4.1 — Repeated-Measures Statistical Hardening
 

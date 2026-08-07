@@ -317,3 +317,111 @@ scistat repeated data.csv --response BET --occasion time --method lmm
   model is flagged as singular.
 - **JSON strictness**: All NaN/Infinity values are replaced with `null`. MOF
   data with extreme values will not crash downstream JSON consumers.
+
+### Phase 5 — MOF reproducibility, reliability & agreement
+
+#### REP-MOF1: BET measurement repeatability
+
+*n* MOF batches, each measured *k* times by BET. Question: within-batch
+measurement precision?
+
+```bash
+# Structure inspection
+scistat reproducibility data.csv --response BET --experimental-unit batch_id \
+  --method inspect
+
+# Variance-component ICC (what fraction of total variance is between batches?)
+scistat reproducibility data.csv --response BET --experimental-unit batch_id \
+  --method vc_icc
+
+# Per-batch CV
+scistat reproducibility data.csv --response BET --experimental-unit batch_id \
+  --method cv --scale-type ratio
+```
+
+**Key insight**: High VC-ICC means batch-to-batch differences dominate over
+measurement noise. Low VC-ICC means measurement noise dominates — improving
+measurement protocol may be more impactful than improving synthesis control.
+
+#### REP-MOF2: BET instrument comparison
+
+Two BET instruments on the same reference materials.
+Question: do the instruments give numerically close results?
+
+```bash
+scistat reproducibility data.csv --response BET --target reference_id \
+  --method-column instrument --method-a old_BET --method-b new_BET \
+  --method bland_altman --aggregation mean
+```
+
+Supplement with ICC(A,1) for absolute agreement:
+
+```bash
+scistat reproducibility data.csv --response BET --target reference_id \
+  --rater instrument --method classical_icc
+```
+
+**Key insight**: Bland–Altman is primary — it directly shows bias and LoA.
+ICC(A,1) supplements by quantifying absolute agreement. High ICC(A,1) does
+NOT prove the instruments agree; always check Bland–Altman bias and LoA.
+
+#### REP-MOF3: Operator reproducibility
+
+Multiple batches, operators, and instruments.
+Question: variance attributable to operators?
+
+```bash
+scistat reproducibility data.csv --response BET --experimental-unit batch_id \
+  --operator operator_id --method inspect
+
+scistat reproducibility data.csv --response BET --experimental-unit batch_id \
+  --method variance_decomposition
+```
+
+**Key insight**: Full Gage R&R and crossed random-effect models are out of
+scope for v0.2. Variance decomposition by batch provides within/between
+estimates. Operator-as-nuisance is handled by the batch-check module.
+
+#### REP-MOF4: Incomplete measurement matrix
+
+Not every target is measured by every rater.
+Question: reliability despite missing cells?
+
+```bash
+# Classical ICC blocked — use nan_policy="omit"
+scistat reproducibility data.csv --response BET --target sample_id \
+  --rater instrument --method classical_icc --nan-policy omit
+
+# Or use variance-component ICC (handles unbalanced designs)
+scistat reproducibility data.csv --response BET --experimental-unit sample_id \
+  --method vc_icc
+```
+
+**Key insight**: Missing cells block classical ICC by default. Listwise
+deletion (`nan_policy="omit"`) removes incomplete targets. VC-ICC handles
+unbalanced designs but answers a different question (variance fraction).
+
+#### REP-MOF5: XRD instrument comparison
+
+Same MOF measured on two XRD instruments.
+Question: do instruments agree on peak positions?
+
+```bash
+scistat reproducibility data.csv --response peak_position --target mof_id \
+  --method-column instrument --method-a XRD_lab --method-b XRD_synchrotron \
+  --method bland_altman
+```
+
+**Key insight**: For peak positions, Bland–Altman directly answers the
+agreement question. CIs for LoA tell you the range within which 95% of
+instrument differences fall. Report bias + LoA with CIs, not just Pearson r.
+
+### MOF reproducibility guardrails
+
+- CV requires ratio-scale BET/uptake data — non-positive values block CV
+- Bland–Altman requires one pair per target — aggregate technical replicates first
+- High ICC does NOT prove instrument agreement — always check Bland–Altman
+- ICC variant must be chosen, not auto-selected — report which was used and why
+- Never classify BET reproducibility as "poor/good" from ICC thresholds alone
+- Pearson r between instruments measures association, not agreement — always supplement with Bland–Altman
+- Missing measurements must be reported; do not silently apply listwise deletion without documenting excluded targets

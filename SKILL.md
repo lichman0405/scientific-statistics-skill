@@ -354,6 +354,14 @@ This produces:
 Bland-Altman, DOE, Bayesian optimization, multiple crossed random effects,
 and compound-symmetry / autoregressive covariance structures.
 
+### v0.2 Phase 5 additions
+
+- **Reproducibility analysis**: variance decomposition, VC-ICC, classical ICC family (all six variants), CV, Bland–Altman agreement
+- **Structure inspection**: experimental-units, targets, technical replicates, methods/instruments, balance/completeness
+- **Decision engine**: deterministic reproducibility method recommendation (REP1–REP6)
+
+**Explicitly outside Phase 5**: Gage R&R, full measurement-system analysis, multi-lab ISO reproducibility, GLMM, Bayesian hierarchical reliability, CCC, DOE, SPC, repeated-measures Bland–Altman.
+
 ### Step 10 — Analyze repeated measures (v0.2 Phase 4)
 
 When data has repeated observations across occasions on the same experimental
@@ -421,6 +429,67 @@ This produces:
 
 Read [references/15-repeated-measures.md](references/15-repeated-measures.md) for the full repeated-measures decision model.
 
+### Step 11 — Analyze reproducibility, reliability & agreement (v0.2 Phase 5)
+
+When the question is about measurement precision, rater reliability, or
+method agreement, use the reproducibility analysis layer:
+
+```bash
+# Inspect reproducibility structure
+python scripts/scistat.py reproducibility data.csv --response BET \
+  --experimental-unit batch_id --method inspect
+
+# Get method recommendation
+python scripts/scistat.py reproducibility data.csv --response BET \
+  --experimental-unit batch_id --target sample_id \
+  --method-column method --method recommend
+
+# Variance decomposition
+python scripts/scistat.py reproducibility data.csv --response BET \
+  --experimental-unit batch_id --method variance_decomposition
+
+# Variance-component ICC
+python scripts/scistat.py reproducibility data.csv --response BET \
+  --experimental-unit batch_id --method vc_icc
+
+# Classical ICC (all six variants)
+python scripts/scistat.py reproducibility data.csv --response Scores \
+  --target Wine --rater Judge --method classical_icc --nan-policy raise
+
+# Coefficient of Variation
+python scripts/scistat.py reproducibility data.csv --response BET \
+  --experimental-unit batch_id --method cv --scale-type ratio
+
+# Bland–Altman agreement
+python scripts/scistat.py reproducibility data.csv --response BET \
+  --target sample_id --method-column method \
+  --method-a old_BET --method-b new_BET --method bland_altman \
+  --aggregation mean --acceptable-lower -20 --acceptable-upper 20
+```
+
+This produces:
+- `inspect`: n_observations, n_experimental_units, has_technical_replicates, balanced, complete, missing_cells, methods, instruments, nesting summary
+- `variance_decomposition`: between_unit_variance, within_unit_variance, total_variance, variance fractions
+- `vc_icc`: variance-component ICC from two-level random intercept
+- `classical_icc`: all six ICC variants (ICC(1,1), ICC(A,1), ICC(C,1), ICC(1,k), ICC(A,k), ICC(C,k)) with CI, F, p, rater means, systematic bias flag
+- `cv`: overall CV%, per-unit CV%, pooled within-unit CV%, between-unit CV%
+- `bland_altman`: bias, SD of differences, LoA, CI for bias and both LoA bounds, heteroscedasticity check, Pearson r with explicit non-agreement caveat
+
+**Hard rules for reproducibility**:
+
+1. **Correlation is not agreement.** High Pearson r or high ICC(C,1) does not mean two methods are interchangeable. Bland–Altman is the primary tool for method agreement.
+2. **ICC variant must be chosen, not auto-selected.** All six variants are returned. Python never selects ICC(1,1) vs ICC(A,1) vs ICC(C,1) automatically. The user/Agent must decide based on the scientific question.
+3. **No "poor/good/excellent" classification.** ICC values are reported as estimates with CIs. No automatic reliability classification is applied.
+4. **Classical ICC requires complete, balanced target × rater design.** Missing cells or unbalanced measurements block classical ICC. Use VC-ICC or `nan_policy="omit"` as alternatives.
+5. **Bland–Altman requires one independent pair per target.** Repeated measurements must be explicitly aggregated (mean/median) before Bland–Altman. Blocked otherwise.
+6. **CV requires ratio-scale measurements** (meaningful zero, all values > 0). Non-positive or near-zero means block CV computation.
+7. **Systematic rater bias** is flagged when detected (rater means differ substantially). ICC(A,1) and ICC(C,1) can differ dramatically — report both.
+8. **t-test for zero bias does NOT prove agreement.** "p > 0.05" for bias ≠ "methods agree". Absence of significant bias is not sufficient for acceptable agreement.
+9. **Independence must be confirmed** before any inferential reproducibility analysis.
+10. **Do not conflate repeatability, reproducibility, reliability, and agreement.** They are distinct questions requiring distinct tools.
+
+Read [references/16-reproducibility-agreement.md](references/16-reproducibility-agreement.md) for the full reproducibility/reliability/agreement model.
+
 ## MOF/materials profile
 
 Read [references/13-mof-profile.md](references/13-mof-profile.md) whenever the experiment involves MOFs, porous materials, synthesis optimization, BET, PXRD, adsorption, SEM morphology, yield, stability, or related characterization.
@@ -455,6 +524,14 @@ Before finalizing any analysis, verify:
 - [ ] (v0.2) independence confirmed before mixed-model fitting;
 - [ ] (v0.2) failed experiments tracked, not silently deleted;
 - [ ] (v0.2) singular-fit / boundary-fit warnings reviewed.
+- [ ] (v0.2 Phase 5) ICC variant is explicitly chosen, not auto-selected
+- [ ] (v0.2 Phase 5) ICC not classified as "poor/moderate/good/excellent"
+- [ ] (v0.2 Phase 5) Bland–Altman bias and LoA reported with CIs
+- [ ] (v0.2 Phase 5) Pearson r caveat present (correlation ≠ agreement)
+- [ ] (v0.2 Phase 5) CV scale-type confirmed (ratio-scale requirement)
+- [ ] (v0.2 Phase 5) repeatability, reproducibility, reliability, agreement are distinct
+- [ ] (v0.2 Phase 5) technical replicates aggregated before Bland–Altman
+- [ ] (v0.2 Phase 5) systematic rater bias flag reviewed if present
 
 ## Development and extension
 

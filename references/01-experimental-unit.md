@@ -317,6 +317,57 @@ python scripts/scistat.py repeated data.csv --response BET --occasion time \
 
 See `references/15-repeated-measures.md` for the complete repeated-measures model.
 
+## v0.2 Phase 5 — Reproducibility, Reliability & Agreement
+
+When the question is about measurement precision, rater reliability, or
+method agreement, the reproducibility module provides:
+
+### Structure inspection
+
+```bash
+scistat reproducibility data.csv --response BET --experimental-unit batch_id \
+  --target sample_id --method-column instrument --method inspect
+```
+
+### Key concepts
+
+| Concept | Question | Tool |
+|---|---|---|
+| Repeatability | Within-unit variation | SD, CV |
+| Reproducibility | Between-unit variation | Variance decomposition |
+| Reliability | True-between / total variance | ICC (classical, VC) |
+| Agreement | Numerical closeness of methods | Bland–Altman |
+
+### Decision rules (summary)
+
+| Condition | Primary recommendation |
+|---|---|
+| Single unit, technical replicates | CV |
+| Multiple units, technical replicates | Variance decomposition + VC-ICC |
+| Complete balanced target × rater | Classical ICC (all six variants) |
+| Incomplete/unbalanced | Classical ICC blocked; VC-ICC alternative |
+| Two methods on same targets | Bland–Altman (ICC supplements) |
+| Independence not confirmed | All inferential blocked |
+
+### CLI
+
+```bash
+# Recommend
+scistat reproducibility data.csv --response BET --experimental-unit batch_id \
+  --method recommend
+
+# Classical ICC
+scistat reproducibility data.csv --response Scores --target Wine --rater Judge \
+  --method classical_icc
+
+# Bland–Altman
+scistat reproducibility data.csv --response BET --target sample_id \
+  --method-column instrument --method-a old_BET --method-b new_BET \
+  --method bland_altman --aggregation mean
+```
+
+See `references/16-reproducibility-agreement.md` for the complete reproducibility model.
+
 ## Stop conditions
 
 Do not inferentially analyze when:
@@ -329,4 +380,9 @@ Do not inferentially analyze when:
 - `observation_role` is `unknown` for observations that would be used in inference;
 - (v0.2) a mixed model reports a singular fit and the random-effects structure has not been simplified;
 - (v0.2) `independence_status` is `needs_confirmation` and a mixed model is requested;
-- (v0.2) the model did not converge even after optimizer fallback.
+- (v0.2) the model did not converge even after optimizer fallback;
+- (v0.2 Phase 5) classical ICC is requested on an incomplete or unbalanced target × rater design;
+- (v0.2 Phase 5) Bland–Altman is requested with repeated measurements and no aggregation policy;
+- (v0.2 Phase 5) CV is requested on non-ratio-scale data (negative or near-zero mean);
+- (v0.2 Phase 5) the user claims methods "agree" based solely on high correlation or non-significant bias t-test;
+- (v0.2 Phase 5) an ICC variant is auto-selected or reliability is classified as "poor/good/excellent" without explicit user choice.
