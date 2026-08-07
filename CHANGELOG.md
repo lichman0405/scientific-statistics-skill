@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased — v0.2 Phase 1 + Phase 1.1 + Phase 2 + Phase 2.1 + Phase 3 + Phase 3.1 + Phase 3.2 + Phase 4
+## Unreleased — v0.2 Phase 1 + Phase 1.1 + Phase 2 + Phase 2.1 + Phase 3 + Phase 3.1 + Phase 3.2 + Phase 4 + Phase 4.1
+
+### Phase 4.1 — Repeated-Measures Statistical Hardening
+
+- **LMM technical replicate blocking**: When technical replicates exist and `aggregation="none"`, `fit_repeated_lmm()` returns `fit_status="blocked"` with `TECHNICAL_REPLICATE_POLICY_REQUIRED_FOR_REPEATED_LMM`. A `(1|unit)` random intercept does NOT automatically model technical-replicate nesting within (unit × occasion).
+- **Fixed Mauchly's sphericity correction formula**: Changed from `c = (2k² + k + 2) / (6k)` to the correct Box (1954) formula `c = (2k² - 3k + 3) / (6(k-1))`. χ² = -(n - 1 - c) × ln(W) ~ χ²(k(k-1)/2 - 1).
+- **Golden sphericity validation**: All sphericity values (W, χ², p, GG ε) independently cross-validated against pingouin 0.6.1 across 3 datasets (S-RM1 spherical, S-RM2 non-spherical, S-RM3 approximately spherical). All match to ≥7 decimal places. HF ε not independently validated (pingouin doesn't provide it).
+- **Time storage vs scientific representation**: Added `occasion_storage_type` (auto-detected: "numeric" / "string") and `occasion_representation` (user-specified: "categorical" / "continuous" / "unspecified"). Python NEVER auto-decides scientific representation from pandas dtype.
+- **Fixed irregular time routing**: Categorical time with irregular spacing (e.g., Day 0, 1, 7, 30 as labels) no longer blocks or deprioritizes RM-ANOVA. Only `occasion_representation="continuous"` with irregular spacing triggers `REASON_IRREGULAR_TIME`.
+- **Representation confirmation**: When `occasion_representation="unspecified"`, the decision engine raises `ISSUE_TIME_REPRESENTATION_CONFIRMATION` (blocking) — time semantics must be explicitly chosen.
+- **Backward compat**: `time_is_numeric=True` maps to `occasion_representation="continuous"` when representation is unspecified.
+- **Count semantics**: Updated all return blocks with explicit count fields: `raw_measurement_count`, `technical_measurement_count`, `experimental_unit_count`, `repeated_occasion_count`, `analysis_row_count_after_aggregation`.
+- **Fixed preference selection**: `recommend_repeated_method()` now prioritizes `"primary"` over `"primary_if_sphericity_holds"` in candidate method ordering, so LMM beats RM-ANOVA when continuous irregular time is present.
+- **CLI additions**: Added `--occasion-representation categorical|continuous` flag. `--occasion-numeric` maps to `continuous` for backward compatibility. LMM path now passes `--aggregation`.
+- 15 new tests: TR-LMM1–4 (tech rep LMM blocking/aggregation), T1–5 (time representation semantics), TestSphericityGoldenValidation (6 golden fixture tests).
+- Updated documentation: 15-repeated-measures.md (corrected LMM tech rep semantics, sphericity golden validation, irregular time rules), CHANGELOG.md (this entry).
 
 ### Phase 4 — Repeated Measures Decision & Analysis
 
@@ -16,11 +31,11 @@
   - RMD7: Independence needs confirmation → all inferential blocked
 - **Paired two-occasion** (`compare_two_paired_occasions()`): paired t-test and Wilcoxon signed-rank. Outputs n_pairs, mean/median difference, CI, Cohen's dz, direction, incomplete unit count. Numerical verification against scipy.
 - **RM-ANOVA** (`fit_repeated_anova()`): uses statsmodels AnovaRM. Outputs F-value, uncorrected p, GG/HF corrected p, partial eta squared, complete/incomplete unit counts.
-  - **Sphericity diagnostics**: Mauchly's test (W, chi², df, p-value), Greenhouse-Geisser epsilon, Huynh-Feldt epsilon. Implemented using standard formulas from Rencher & Schaalje (2008). Validated against mathematical properties (bounds, monotonicity). Marked as functionally correct but without independent golden-test validation.
+  - **Sphericity diagnostics**: Mauchly's test (W, chi², df, p-value), Greenhouse-Geisser epsilon, Huynh-Feldt epsilon. Implemented using standard formulas from Rencher & Schaalje (2008). Validated against mathematical properties (bounds, monotonicity). Phase 4.1 added independent golden-test validation against pingouin 0.6.1.
   - Sphericity violation → GG-corrected p flagged as primary result.
 - **Friedman test** (`fit_friedman()`): uses scipy.stats.friedmanchisquare. Outputs statistic, p-value, n blocks, Kendall's W effect size. CI explicitly noted as unavailable. Numerical verification against scipy.
 - **LMM reuse** (`fit_repeated_lmm()`): wraps existing `fit_mixed_model()` from mixed.py with repeated-measures provenance. No re-implementation of mixed-model internals. Supports categorical/numeric time, treatment × time, random slopes.
-- **Technical replicate aggregation policy**: Explicit mean/median aggregation required before classical paired/RM-ANOVA/Friedman. LMM can model at measurement level. Never silently auto-selects aggregation.
+- **Technical replicate aggregation policy**: Explicit mean/median aggregation required before classical paired/RM-ANOVA/Friedman. LMM also requires explicit aggregation (mean/median) or blocks fitting; a random intercept does NOT automatically model technical-replicate nesting. Never silently auto-selects aggregation.
 - **Hard rules**: No mechanical normality-test routing; per-timepoint t-tests blocked as primary analysis; time representation (categorical vs numeric) chosen by user, not Python; missing occasions explicitly reported; sphericity-violated RM-ANOVA must report GG-corrected p as primary.
 - Added `repeated` CLI subcommand with `--method` (recommend/inspect/paired_t/wilcoxon/rm_anova/friedman/lmm), `--occasion`, `--experimental-unit`, `--treatment`, `--aggregation`, `--occasion-numeric`, `--random-slope`, `--confidence-level`.
 - 82 new tests covering: structure inspection (12), orthonormal contrast matrix (4), Mauchly/GG/HF sphericity (10), paired two-occasion (12), RM-ANOVA (10), Friedman (8), LMM reuse (6), decision engine (9), unit invariance (2), decision edge cases (2), MOF scenarios (4), no-normality-routing (1), plus numerical verifications against scipy and statsmodels.

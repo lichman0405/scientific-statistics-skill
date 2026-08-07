@@ -53,6 +53,16 @@ ISSUE_NO_COMPLETE_UNITS = "NO_COMPLETE_CASE_UNITS"
 ISSUE_MULTIPLE_TIME_TESTS_BLOCKED = "PER_TIMEPOINT_TTESTS_BLOCKED"
 ISSUE_AGGREGATION_MEAN_APPLIED = "TECHNICAL_REPLICATES_AGGREGATED_MEAN"
 ISSUE_AGGREGATION_MEDIAN_APPLIED = "TECHNICAL_REPLICATES_AGGREGATED_MEDIAN"
+ISSUE_TECH_REPLICATE_POLICY_LMM = "TECHNICAL_REPLICATE_POLICY_REQUIRED_FOR_REPEATED_LMM"
+ISSUE_TIME_REPRESENTATION_CONFIRMATION = "TIME_REPRESENTATION_CONFIRMATION_REQUIRED"
+
+# ===================================================================
+# Time representation
+# ===================================================================
+
+REPRESENTATION_CATEGORICAL = "categorical"
+REPRESENTATION_CONTINUOUS = "continuous"
+REPRESENTATION_UNSPECIFIED = "unspecified"
 
 # ===================================================================
 # Method labels
@@ -204,8 +214,11 @@ def _compute_mauchly_sphericity(
     df_mauchly = (k - 1) * k // 2 - 1
 
     if df_mauchly > 0:
-        # Box correction for small samples
-        correction = (2.0 * k * k + k + 2.0) / (6.0 * k)
+        # Box (1954) correction for small samples.
+        # Reference: Rencher & Schaalje (2008) §14.3.3:
+        #   c = (2k² - 3k + 3) / (6(k-1))
+        #   χ² = -(n - 1 - c) × ln(W)  ~  χ²(k(k-1)/2 - 1)
+        correction = (2.0 * k * k - 3.0 * k + 3.0) / (6.0 * (k - 1))
         # Test statistic
         chi2 = -(n - 1.0 - correction) * np.log(max(W, 1e-15))
         p_value = float(1.0 - scipy_stats.chi2.cdf(chi2, df_mauchly))
@@ -415,15 +428,27 @@ def inspect_repeated_structure(
             "has_multiple_levels": len(treatment_levels) > 1,
         }
 
+    # --- Count semantics ---
+    # raw_measurement_count = every row (including technical reps)
+    # experimental_unit_count = unique units (does NOT increase with tech reps)
+    # repeated_occasion_count = unique occasions
+    # technical_measurement_count = number of rows that are technical replicates
+    n_technical_rows = (
+        int(tech_replicate_check[tech_replicate_check > 1].sum() - len(tech_replicate_check[tech_replicate_check > 1]))
+        if has_technical_replicates else 0
+    )
+
     return {
         "experimental_unit_id": experimental_unit,
-        "number_of_units": n_units,
+        "experimental_unit_count": n_units,
         "occasion_variable": occasion,
         "occasion_levels": [str(o) for o in occasion_levels],
-        "number_of_occasions": n_occasions,
-        "total_observations": n_total,
+        "repeated_occasion_count": n_occasions,
+        "occasion_storage_type": "numeric" if time_is_numeric else "string",
+        "raw_measurement_count": n_total,
         "valid_observations": len(valid),
         "missing_observations": n_missing,
+        "technical_measurement_count": n_technical_rows,
         "observations_per_unit": {
             str(k): _make_serializable(v) for k, v in obs_per_unit.items()
         },
@@ -1096,11 +1121,18 @@ def fit_repeated_lmm(
     status_column: str | None = None,
     reml: bool = True,
     confidence_level: float = 0.95,
+    aggregation: str = AGGREGATION_NONE,
 ) -> dict[str, Any]:
     """Fit a linear mixed-effects model for repeated measures.
 
     Reuses the existing ``fit_mixed_model()`` from mixed.py.
     Does NOT re-implement MixedLM internals.
+
+    **Technical replicate policy**: If multiple measurements exist for the
+    same (experimental_unit, occasion), LMM fitting is blocked unless
+    explicit aggregation (mean/median) is specified.  A ``(1|unit)``
+    random intercept does NOT automatically model technical-replicate
+    nesting within (unit × occasion).
 
     Parameters
     ----------
@@ -1127,12 +1159,75 @@ def fit_repeated_lmm(
         Use REML (default) or ML.
     confidence_level : float
         Confidence level for fixed-effect CIs.
+    aggregation : str
+        "none", "mean", or "median" for technical replicates.  Default "none"
+        blocks LMM fitting when technical replicates exist.
 
     Returns
     -------
     dict
         Mixed-model results with repeated-measure provenance.
     """
+    # --- Technical replicate detection and blocking ---
+    work = df[[experimental_unit, occasion, response]].dropna().copy()
+    unit_occ_counts = work.groupby([experimental_unit, occasion]).size()
+    has_tech_reps = (unit_occ_counts > 1).any()
+    n_units = work[experimental_unit].nunique()
+    n_occasions = work[occasion].nunique()
+    raw_n = len(df)
+    tech_n = (
+        int(unit_occ_counts[unit_occ_counts > 1].sum() - len(unit_occ_counts[unit_occ_counts > 1]))
+        if has_tech_reps else 0
+    )
+
+    agg_meta: dict[str, Any] | None = None
+    analysis_row_count = raw_n
+    if has_tech_reps and aggregation == AGGREGATION_NONE:
+        return {
+            "fit_status": "blocked",
+            "error": ISSUE_TECH_REPLICATE_POLICY_LMM,
+            "hint": (
+                "Technical replicates detected in repeated LMM. "
+                "A (1|unit) random intercept does NOT automatically model "
+                "technical-replicate nesting within (unit × occasion). "
+                "Specify aggregation='mean' or 'median' to aggregate within "
+                "each (unit, occasion) cell before fitting. "
+                "Measurement-level hierarchical modeling of technical "
+                "replicates is deferred to a later version."
+            ),
+            "raw_measurement_count": raw_n,
+            "technical_measurement_count": tech_n,
+            "experimental_unit_count": n_units,
+            "repeated_occasion_count": n_occasions,
+            "analysis_context": {
+                "repeated_measures": True,
+                "occasion_variable": occasion,
+            },
+        }
+
+    if has_tech_reps:
+        work, agg_meta = _aggregate_technical_replicates(
+            work, experimental_unit, occasion, response, aggregation
+        )
+        analysis_row_count = len(work)
+
+    # If aggregation was applied, use the aggregated dataframe
+    if has_tech_reps:
+        df = df.copy()
+        # Merge aggregated response back, preserving other columns
+        df = work.merge(
+            df[[c for c in df.columns if c != response]].drop_duplicates(),
+            on=[experimental_unit, occasion],
+            how="left",
+        )
+        # Actually, simpler: just use the aggregated work and merge any extra columns
+        keep_cols = [experimental_unit, occasion, response]
+        extra_cols = [c for c in df.columns if c not in keep_cols]
+        if extra_cols:
+            unit_info = df[[experimental_unit] + [c for c in extra_cols if c in df.columns]].drop_duplicates(subset=experimental_unit)
+            work = work.merge(unit_info, on=experimental_unit, how="left")
+        df = work
+
     # Build formula terms
     if fixed_effects is None:
         if occasion_numeric:
@@ -1189,6 +1284,10 @@ def fit_repeated_lmm(
             return {
                 "fit_status": "blocked",
                 "validation": validation,
+                "raw_measurement_count": raw_n,
+                "technical_measurement_count": tech_n,
+                "experimental_unit_count": n_units,
+                "repeated_occasion_count": n_occasions,
                 "analysis_context": {
                     "repeated_measures": True,
                     "occasion_variable": occasion,
@@ -1216,6 +1315,13 @@ def fit_repeated_lmm(
         "occasion_numeric": occasion_numeric,
         "experimental_unit": experimental_unit,
     }
+    fit_result["raw_measurement_count"] = raw_n
+    fit_result["technical_measurement_count"] = tech_n
+    fit_result["experimental_unit_count"] = n_units
+    fit_result["repeated_occasion_count"] = n_occasions
+    fit_result["analysis_row_count_after_aggregation"] = analysis_row_count
+    if agg_meta is not None:
+        fit_result["aggregation"] = agg_meta
 
     return fit_result
 
@@ -1233,11 +1339,16 @@ def recommend_repeated_method(
     treatment: str | None = None,
     independence_status: str = "assumed",
     time_is_numeric: bool | None = None,
+    occasion_representation: str = REPRESENTATION_UNSPECIFIED,
 ) -> dict[str, Any]:
     """Deterministic repeated-measures method recommendation.
 
     Analyses the experimental structure and returns a structured
     recommendation with reasoning codes — NOT natural-language advice.
+
+    Python NEVER auto-decides the scientific representation of time
+    from the pandas dtype.  The caller must explicitly specify
+    ``occasion_representation``.
 
     Parameters
     ----------
@@ -1250,13 +1361,26 @@ def recommend_repeated_method(
         Treatment/group column for treatment × time designs.
     independence_status : str
     time_is_numeric : bool or None
-        If None, auto-detected from occasion column.
+        Deprecated.  Use occasion_representation instead.
+    occasion_representation : str
+        One of "categorical", "continuous", "unspecified" (default).
+        "categorical" — occasion labels are discrete conditions;
+            irregular spacing does NOT affect method selection.
+        "continuous" — occasion values are numeric scientific
+            quantities; irregular spacing matters for method choice.
+        "unspecified" — triggers a confirmation request before
+            method selection proceeds.
 
     Returns
     -------
     dict
         Structured decision output with reasoning codes.
     """
+    # Resolve occasion representation
+    # Backward compat: time_is_numeric=True maps to "continuous"
+    if occasion_representation == REPRESENTATION_UNSPECIFIED and time_is_numeric is True:
+        occasion_representation = REPRESENTATION_CONTINUOUS
+
     # Step 1 — structure inspection
     structure = inspect_repeated_structure(
         df,
@@ -1275,18 +1399,20 @@ def recommend_repeated_method(
         }
 
     # Extract key features
-    n_occasions = structure["number_of_occasions"]
+    n_occasions = structure["repeated_occasion_count"]
     n_complete = structure["complete_units"]
     n_incomplete = structure["incomplete_units"]
+    n_units = structure["experimental_unit_count"]
     has_tech_reps = structure["has_technical_replicates"]
     balanced = structure["balanced"]
-    time_numeric = time_is_numeric if time_is_numeric is not None else structure["time_is_numeric"]
+    time_numeric = structure["time_is_numeric"]  # storage type only — not a scientific decision
     equally_spaced = structure.get("equally_spaced")
     has_treatment = (
         treatment is not None
         and structure.get("treatment_info") is not None
         and structure["treatment_info"].get("has_multiple_levels", False)
     )
+    occasion_storage_type = structure.get("occasion_storage_type", "unknown")
 
     # --- Build candidate lists ---
     candidate_methods: list[dict[str, Any]] = []
@@ -1303,13 +1429,14 @@ def recommend_repeated_method(
         })
         return {
             "structure_summary": {
-                "n_units": structure["number_of_units"],
+                "n_units": n_units,
                 "n_occasions": n_occasions,
                 "n_complete": n_complete,
                 "n_incomplete": n_incomplete,
                 "has_technical_replicates": has_tech_reps,
                 "balanced": balanced,
-                "time_is_numeric": time_numeric,
+                "occasion_storage_type": occasion_storage_type,
+                "occasion_representation": occasion_representation,
                 "equally_spaced": equally_spaced,
             },
             "candidate_methods": [],
@@ -1320,6 +1447,7 @@ def recommend_repeated_method(
                 "Independence of experimental units must be verified before analysis.",
             ],
             "warnings": [],
+            "issues": [],
             "independence_status": independence_status,
         }
 
@@ -1367,7 +1495,7 @@ def recommend_repeated_method(
                 "preference": "alternative_for_missing",
                 "reason_code": REASON_MISSING_OCCASIONS,
                 "detail": (
-                    f"LMM can use all {structure['number_of_units']} units "
+                    f"LMM can use all {n_units} units "
                     f"despite {n_incomplete} incomplete unit(s)."
                 ),
                 "blocked_by_tech_reps": False,
@@ -1377,12 +1505,15 @@ def recommend_repeated_method(
     elif n_occasions >= 3:
         reasoning_codes.append(REASON_THREE_PLUS_OCCASIONS)
 
-        # Rule RMD4: Irregular time
-        if time_numeric and equally_spaced is False and n_occasions >= 3:
+        # Rule RMD4: Irregular time — only matters for continuous representation.
+        # Categorical time with irregular spacing (e.g., Day 0, 1, 7, 30 as
+        # discrete labels) does NOT block RM-ANOVA.
+        if occasion_representation == REPRESENTATION_CONTINUOUS and equally_spaced is False and n_occasions >= 3:
             reasoning_codes.append(REASON_IRREGULAR_TIME)
             warnings_list.append(
-                f"Irregular time spacing detected ({n_occasions} occasions). "
-                "Traditional RM-ANOVA assumes uniform spacing."
+                f"Irregular time spacing detected with continuous representation "
+                f"({n_occasions} occasions). LMM is preferred for irregularly "
+                f"spaced continuous time."
             )
 
         # Rule RMD5: treatment × time
@@ -1462,7 +1593,7 @@ def recommend_repeated_method(
         lmm_pref = "primary_if_lmm_features"
         if n_incomplete > 0:
             lmm_pref = "primary"
-        if time_numeric and equally_spaced is False:
+        if occasion_representation == REPRESENTATION_CONTINUOUS and equally_spaced is False:
             lmm_pref = "primary"
         if has_treatment:
             lmm_pref = "primary"
@@ -1473,7 +1604,7 @@ def recommend_repeated_method(
             "reason_codes": [
                 code for code in [
                     REASON_MISSING_OCCASIONS if n_incomplete > 0 else None,
-                    REASON_IRREGULAR_TIME if (time_numeric and equally_spaced is False) else None,
+                    REASON_IRREGULAR_TIME if (occasion_representation == REPRESENTATION_CONTINUOUS and equally_spaced is False) else None,
                     REASON_TREATMENT_TIME if has_treatment else None,
                 ] if code is not None
             ] or [REASON_THREE_PLUS_OCCASIONS],
@@ -1497,11 +1628,19 @@ def recommend_repeated_method(
         })
 
     # --- Determine preferred method ---
+    # Preference priority: "primary" > "primary_if_sphericity_holds" >
+    # "primary_if_lmm_features" > others.
+    # This ensures that LMM (preference="primary") is preferred over
+    # RM-ANOVA (preference="primary_if_sphericity_holds") when continuous
+    # irregular time, missing data, or treatment×time favor LMM.
     preferred_method = None
-    for cm in candidate_methods:
-        if cm.get("preference") in ("primary", "primary_if_sphericity_holds",
-                                     "primary_if_lmm_features"):
-            preferred_method = cm["method"]
+    for preference in ("primary", "primary_if_sphericity_holds",
+                       "primary_if_lmm_features"):
+        for cm in candidate_methods:
+            if cm.get("preference") == preference:
+                preferred_method = cm["method"]
+                break
+        if preferred_method is not None:
             break
     if preferred_method is None and candidate_methods:
         preferred_method = candidate_methods[0]["method"]
@@ -1525,15 +1664,30 @@ def recommend_repeated_method(
         assumptions.append("LMM: assumes residuals are approximately normal.")
         assumptions.append("LMM: random effects are assumed normally distributed.")
 
+    # --- Representation confirmation ---
+    issues: list[dict[str, Any]] = []
+    if occasion_representation == REPRESENTATION_UNSPECIFIED:
+        issues.append({
+            "code": ISSUE_TIME_REPRESENTATION_CONFIRMATION,
+            "severity": "blocking",
+            "detail": (
+                "Occasion representation must be specified: "
+                "'categorical' (discrete labels) or 'continuous' (numeric scientific quantity). "
+                "Python never auto-decides scientific representation from dtype. "
+                "Set occasion_representation='categorical' or 'continuous'."
+            ),
+        })
+
     return {
         "structure_summary": {
-            "n_units": structure["number_of_units"],
+            "n_units": n_units,
             "n_occasions": n_occasions,
             "n_complete": n_complete,
             "n_incomplete": n_incomplete,
             "has_technical_replicates": has_tech_reps,
             "balanced": balanced,
-            "time_is_numeric": time_numeric,
+            "occasion_storage_type": occasion_storage_type,
+            "occasion_representation": occasion_representation,
             "equally_spaced": equally_spaced,
             "has_treatment": has_treatment,
         },
@@ -1543,5 +1697,6 @@ def recommend_repeated_method(
         "reasoning_codes": reasoning_codes,
         "assumptions_to_confirm": assumptions,
         "warnings": warnings_list,
+        "issues": issues,
         "independence_status": independence_status,
     }

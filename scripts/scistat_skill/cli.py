@@ -119,7 +119,8 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--aggregation", default="none", choices=["none", "mean", "median"], help="Technical replicate aggregation (default: none)")
     sp.add_argument("--occasion-levels", nargs=2, default=None, help="Two occasion levels for paired analysis")
     sp.add_argument("--confidence-level", type=float, default=0.95, help="Confidence level for paired CI (default: 0.95)")
-    sp.add_argument("--occasion-numeric", action="store_true", default=False, help="Treat occasion as numeric continuous")
+    sp.add_argument("--occasion-numeric", action="store_true", default=False, help="Treat occasion as numeric continuous (shortcut for --occasion-representation continuous)")
+    sp.add_argument("--occasion-representation", default="unspecified", choices=["categorical", "continuous", "unspecified"], help="Scientific representation of occasion: categorical (discrete labels) or continuous (numeric quantity). Python never auto-decides. (default: unspecified)")
     sp.add_argument("--random-slope", default=None, help="Random slope column for LMM")
 
     sp = sub.add_parser("hierarchy")
@@ -259,6 +260,11 @@ def _handle_repeated(args) -> dict:
         )
 
     if args.method == "recommend":
+        # Resolve occasion representation: --occasion-representation takes
+        # precedence; --occasion-numeric maps to "continuous" for back compat.
+        representation = args.occasion_representation
+        if representation == "unspecified" and args.occasion_numeric:
+            representation = "continuous"
         return recommend_repeated_method(
             df,
             experimental_unit=args.experimental_unit,
@@ -266,6 +272,7 @@ def _handle_repeated(args) -> dict:
             response=args.response,
             treatment=args.treatment,
             independence_status=args.independence_status,
+            occasion_representation=representation,
         )
 
     if args.method in ("paired_t", "wilcoxon"):
@@ -308,6 +315,7 @@ def _handle_repeated(args) -> dict:
             random_slope=args.random_slope,
             treatment=args.treatment,
             independence_status=args.independence_status,
+            aggregation=args.aggregation,
         )
 
     return {"error": f"Unknown repeated method: {args.method}"}

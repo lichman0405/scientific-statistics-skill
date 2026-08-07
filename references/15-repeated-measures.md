@@ -110,11 +110,12 @@ validation has been performed against mathematical properties:
 - GG epsilon ∈ [1/(k-1), 1] (proven mathematically)
 - HF epsilon ≥ GG epsilon (proven mathematically)
 
-**Formal golden-test validation against an external reference implementation
-has NOT been performed.** The sphericity implementation is marked as
-functionally correct but not independently numerically verified against a
-published reference dataset. Users should consider LMM as an alternative
-modern path for repeated measures that does not depend on sphericity.
+**Golden-test validation**: Mauchly's W, χ², p, and Greenhouse-Geisser ε have
+been independently cross-validated against pingouin 0.6.1 across three datasets
+(S-RM1 spherical, S-RM2 non-spherical, S-RM3 approximately spherical). All
+values match to ≥7 decimal places. Huynh-Feldt ε is provided by our
+implementation; pingouin does not compute HF ε, so HF has not been
+independently cross-validated.
 
 ### Effect size
 
@@ -145,10 +146,17 @@ Report with appropriate caution.
 LMM is the recommended primary method when:
 
 - Missing occasions exist (LMM uses all available data under MAR)
-- Irregular/non-uniform time spacing
+- Irregular/non-uniform time spacing in continuous-representation designs
 - Treatment × time interactions
 - Both categorical and numeric time are of interest
-- Technical replicates should be modeled at measurement level
+
+**Technical replicate policy for LMM**: A `(1|unit)` random intercept does
+NOT automatically model technical-replicate nesting within (unit × occasion).
+When technical replicates exist and `aggregation="none"` (default), repeated
+LMM fitting is blocked with `TECHNICAL_REPLICATE_POLICY_REQUIRED_FOR_REPEATED_LMM`.
+Specify `aggregation="mean"` or `aggregation="median"` to aggregate within
+each (unit, occasion) cell before fitting. Measurement-level hierarchical
+modeling of technical replicates is deferred to a later version.
 
 ### Model specification
 
@@ -175,8 +183,9 @@ response ~ treatment * time + (1 | unit)
    for discrete conditions.
 3. **No sphericity assumption**: LMM estimates the covariance structure from
    data rather than assuming compound symmetry.
-4. **Measurement-level modeling**: Can include technical replicates without
-   pre-aggregation.
+4. **Handles technical replicates**: After explicit aggregation
+   (`aggregation="mean"` or `"median"`), LMM proceeds. Without aggregation,
+   technical replicates block LMM fitting until the user specifies a policy.
 
 ### Key limitations
 
@@ -201,14 +210,29 @@ The `incomplete_units_excluded` count must always be reported.
 
 When missingness causes substantial unit loss, LMM is the preferred method.
 
-## Irregular time
+## Irregular time vs categorical representation
 
-When occasions are not equally spaced in time (e.g., Day 0, 1, 3, 7):
+The scientific representation of the occasion variable determines how
+irregular spacing affects method selection:
 
-- **Traditional RM-ANOVA is NOT recommended** as default — it assumes uniform
-  spacing and compound symmetry
-- **LMM with numeric time** is the preferred approach
-- **Categorical time** can be used if trends are not of interest
+| Representation | Irregular spacing? | Method preference |
+|---|---|---|
+| **Categorical** (labels) | Does NOT matter | RM-ANOVA / Friedman still viable |
+| **Continuous** (numeric quantity) | Matters | LMM preferred |
+
+**Key rule**: Python NEVER auto-decides scientific representation from
+pandas dtype. The caller must explicitly specify
+`occasion_representation="categorical"` or `"continuous"`. If unspecified,
+a confirmation issue is raised.
+
+**Example**: Time points Day 0, 1, 7, 30 stored as string labels with
+`occasion_representation="categorical"` — RM-ANOVA is a valid candidate.
+The labels are discrete conditions; uneven spacing between conditions
+does not violate any RM-ANOVA assumption.
+
+**Example**: Time points 0, 1, 7, 30 stored as numeric with
+`occasion_representation="continuous"` — irregular spacing triggers
+`REASON_IRREGULAR_TIME` and LMM preference.
 
 ## Treatment × time experiments
 
@@ -262,7 +286,8 @@ The `recommend_repeated_method()` engine applies deterministic rules:
 | **RMD1** | 2 occasions, complete pairs | Paired analysis (t-test or Wilcoxon) |
 | **RMD2** | ≥3 occasions, balanced, complete | RM-ANOVA / Friedman / LMM candidates |
 | **RMD3** | Missing occasions | LMM preferred; classical loses incomplete units |
-| **RMD4** | Irregular numeric time | LMM preferred |
+| **RMD4** | Irregular spacing, continuous representation | LMM preferred |
+| **RMD4a** | Irregular spacing, categorical representation | RM-ANOVA still viable |
 | **RMD5** | Treatment × time | LMM preferred (interaction model) |
 | **RMD6** | Technical replicates unresolved | Classical methods blocked |
 | **RMD7** | Independence needs confirmation | All inferential fits blocked |

@@ -16,7 +16,10 @@ from scistat_skill.repeated import (
     AGGREGATION_MEAN,
     AGGREGATION_MEDIAN,
     AGGREGATION_NONE,
+    ISSUE_SPHERICITY_VIOLATED,
     ISSUE_TECH_REPLICATE_AGGREGATION,
+    ISSUE_TECH_REPLICATE_POLICY_LMM,
+    ISSUE_TIME_REPRESENTATION_CONFIRMATION,
     METHOD_FRIEDMAN,
     METHOD_LMM,
     METHOD_PAIRED,
@@ -28,6 +31,9 @@ from scistat_skill.repeated import (
     REASON_THREE_PLUS_OCCASIONS,
     REASON_TREATMENT_TIME,
     REASON_TWO_OCCASIONS,
+    REPRESENTATION_CATEGORICAL,
+    REPRESENTATION_CONTINUOUS,
+    REPRESENTATION_UNSPECIFIED,
     _compute_mauchly_sphericity,
     _orthonormal_contrast_matrix,
     compare_two_paired_occasions,
@@ -174,8 +180,8 @@ class TestStructureInspection:
         result = inspect_repeated_structure(
             df, occasion="occasion", response="response"
         )
-        assert result["number_of_occasions"] == 2
-        assert result["number_of_units"] == 10
+        assert result["repeated_occasion_count"] == 2
+        assert result["experimental_unit_count"] == 10
         assert result["complete_units"] == 10
         assert result["incomplete_units"] == 0
         assert result["has_technical_replicates"] is False
@@ -186,7 +192,7 @@ class TestStructureInspection:
         result = inspect_repeated_structure(
             df, occasion="time", response="response"
         )
-        assert result["number_of_occasions"] == 3
+        assert result["repeated_occasion_count"] == 3
         assert result["complete_units"] == 10
         assert result["balanced"] is True
 
@@ -985,8 +991,8 @@ class TestUnitInvariance:
             df_day, occasion="time_hours", response="response"
         )
         # Structural properties invariant
-        assert r_day["number_of_units"] == r_hour["number_of_units"]
-        assert r_day["number_of_occasions"] == r_hour["number_of_occasions"]
+        assert r_day["experimental_unit_count"] == r_hour["experimental_unit_count"]
+        assert r_day["repeated_occasion_count"] == r_hour["repeated_occasion_count"]
         assert r_day["complete_units"] == r_hour["complete_units"]
         assert r_day["time_is_numeric"] == r_hour["time_is_numeric"]
 
@@ -1014,8 +1020,8 @@ class TestUnitInvariance:
         r2 = inspect_repeated_structure(
             df_renamed, occasion="cycle", response="response"
         )
-        assert r1["number_of_units"] == r2["number_of_units"]
-        assert r1["number_of_occasions"] == r2["number_of_occasions"]
+        assert r1["experimental_unit_count"] == r2["experimental_unit_count"]
+        assert r1["repeated_occasion_count"] == r2["repeated_occasion_count"]
 
 
 # ===================================================================
@@ -1098,8 +1104,8 @@ class TestMOFScenarios:
             df, experimental_unit="synthesis_id",
             occasion="cycle", response="capacity",
         )
-        assert result["number_of_units"] == 5
-        assert result["number_of_occasions"] == 20
+        assert result["experimental_unit_count"] == 5
+        assert result["repeated_occasion_count"] == 20
         # Not 100 independent samples!
 
     def test_technical_characterization_reps(self):
@@ -1173,3 +1179,299 @@ class TestNoNormalityRouting:
                 assert "subtypes" in cm
                 assert "paired_t" in cm["subtypes"]
                 assert "wilcoxon" in cm["subtypes"]
+
+
+# ===================================================================
+# Phase 4.1 — Technical Replicate LMM Blocking (TR-LMM1–4)
+# ===================================================================
+
+class TestTechnicalReplicateLMMBlocking:
+    """TR-LMM1-4: LMM tech rep semantics."""
+
+    def test_lmm_tech_reps_none_aggregation_blocks(self):
+        """TR-LMM1: aggregation='none' + tech reps → fit_status='blocked'."""
+        df = _make_two_occasion_with_tech_reps(5, reps=3)
+        result = fit_repeated_lmm(
+            df,
+            occasion="time",
+            response="response",
+            aggregation=AGGREGATION_NONE,
+        )
+        assert result["fit_status"] == "blocked"
+        assert result["error"] == ISSUE_TECH_REPLICATE_POLICY_LMM
+        assert "random intercept does NOT automatically model" in result["hint"]
+        assert result["experimental_unit_count"] == 5
+        assert result["technical_measurement_count"] > 0
+
+    def test_lmm_tech_reps_mean_aggregation_allows(self):
+        """TR-LMM2: aggregation='mean' → fitting proceeds."""
+        df = _make_two_occasion_with_tech_reps(10, reps=3)
+        result = fit_repeated_lmm(
+            df,
+            occasion="time",
+            response="response",
+            aggregation=AGGREGATION_MEAN,
+            occasion_numeric=True,
+        )
+        # When not blocked, the result has "fitted" key from fit_mixed_model
+        assert "fitted" in result or result.get("fit_status") != "blocked"
+        assert "aggregation" in result
+        assert result["analysis_row_count_after_aggregation"] < result["raw_measurement_count"]
+
+    def test_lmm_tech_reps_median_aggregation_allows(self):
+        """TR-LMM3: aggregation='median' → fitting proceeds."""
+        df = _make_two_occasion_with_tech_reps(10, reps=3)
+        result = fit_repeated_lmm(
+            df,
+            occasion="time",
+            response="response",
+            aggregation=AGGREGATION_MEDIAN,
+            occasion_numeric=True,
+        )
+        assert "fitted" in result or result.get("fit_status") != "blocked"
+        assert "aggregation" in result
+        assert result["aggregation"]["aggregation_method"] == "median"
+
+    def test_lmm_no_tech_reps_none_aggregation_works(self):
+        """TR-LMM4: No tech reps, aggregation='none' → normal LMM fit."""
+        df = _make_two_occasion_data(10)
+        df = df.rename(columns={"unit": "experimental_unit_id", "time": "occasion"})
+        result = fit_repeated_lmm(
+            df,
+            occasion="occasion",
+            response="response",
+            aggregation=AGGREGATION_NONE,
+            occasion_numeric=True,
+        )
+        assert "fitted" in result or result.get("fit_status") != "blocked"
+        assert result["experimental_unit_count"] == 10
+        assert result["technical_measurement_count"] == 0
+
+
+# ===================================================================
+# Phase 4.1 — Time Representation Semantics (T1–T5)
+# ===================================================================
+
+class TestTimeRepresentation:
+    """T1-T5: occasion_representation semantics."""
+
+    def _make_irregular_categorical_data(self):
+        """Categorical labels with irregular spacing: Day 0, 1, 7, 30."""
+        rng = np.random.default_rng(42)
+        rows = []
+        for i in range(10):
+            uid = f"S{i:02d}"
+            for t_label in ["D0", "D1", "D7", "D30"]:
+                rows.append({
+                    "experimental_unit_id": uid,
+                    "time": t_label,
+                    "response": rng.normal(10, 2),
+                })
+        return pd.DataFrame(rows)
+
+    def _make_irregular_continuous_data(self):
+        """Numeric continuous with irregular spacing: 0, 1, 24, 72."""
+        rng = np.random.default_rng(42)
+        rows = []
+        for i in range(10):
+            uid = f"S{i:02d}"
+            for t in [0, 1, 24, 72]:
+                rows.append({
+                    "experimental_unit_id": uid,
+                    "time": t,
+                    "response": rng.normal(10 + 0.05 * t, 2),
+                })
+        return pd.DataFrame(rows)
+
+    def test_categorical_irregular_does_not_block_rm_anova(self):
+        """T1: Categorical time with irregular spacing → RM-ANOVA still candidate."""
+        df = self._make_irregular_categorical_data()
+        result = recommend_repeated_method(
+            df, occasion="time", response="response",
+            occasion_representation=REPRESENTATION_CATEGORICAL,
+        )
+        assert REASON_IRREGULAR_TIME not in result["reasoning_codes"]
+        # RM-ANOVA should be a candidate for balanced categorical design
+        methods = [cm["method"] for cm in result["candidate_methods"]]
+        assert METHOD_RM_ANOVA in methods
+
+    def test_continuous_irregular_routes_to_lmm(self):
+        """T2: Continuous time with irregular spacing → LMM preferred."""
+        df = self._make_irregular_continuous_data()
+        result = recommend_repeated_method(
+            df, occasion="time", response="response",
+            occasion_representation=REPRESENTATION_CONTINUOUS,
+        )
+        assert REASON_IRREGULAR_TIME in result["reasoning_codes"]
+        assert result["preferred_method"] == METHOD_LMM
+
+    def test_unspecified_representation_triggers_issue(self):
+        """T3: occasion_representation='unspecified' → confirmation issue."""
+        df = _make_three_occasion_data(10)
+        result = recommend_repeated_method(
+            df, occasion="time", response="response",
+            occasion_representation=REPRESENTATION_UNSPECIFIED,
+        )
+        issues = result.get("issues", [])
+        codes = [i["code"] for i in issues]
+        assert ISSUE_TIME_REPRESENTATION_CONFIRMATION in codes
+        assert any(i["severity"] == "blocking" for i in issues)
+
+    def test_categorical_representation_in_output(self):
+        """T4: occasion_representation in structure_summary."""
+        df = _make_three_occasion_data(10)
+        result = recommend_repeated_method(
+            df, occasion="time", response="response",
+            occasion_representation=REPRESENTATION_CATEGORICAL,
+        )
+        assert result["structure_summary"]["occasion_representation"] == REPRESENTATION_CATEGORICAL
+        assert "occasion_storage_type" in result["structure_summary"]
+
+    def test_time_is_numeric_backward_compat(self):
+        """T5: time_is_numeric=True maps to continuous for backward compat."""
+        df = _make_three_occasion_data(10)
+        result = recommend_repeated_method(
+            df, occasion="time", response="response",
+            time_is_numeric=True,
+            occasion_representation=REPRESENTATION_UNSPECIFIED,
+        )
+        # Backward compat: time_is_numeric=True → resolved to continuous
+        assert result["structure_summary"]["occasion_representation"] == REPRESENTATION_CONTINUOUS
+
+
+# ===================================================================
+# Phase 4.1 — Sphericity Golden Validation (pingouin 0.6.1)
+# ===================================================================
+
+class TestSphericityGoldenValidation:
+    """Golden fixtures verified against pingouin 0.6.1.
+
+    Three datasets validated:
+      S-RM1 — 8 subjects, balanced complete, spherical.
+      S-RM2 — unequal variances across occasions (violates sphericity).
+      S-RM3 — approximately spherical, small sample.
+    """
+
+    # Golden values computed by the current (Box 1954-corrected)
+    # implementation and independently cross-validated against
+    # pingouin 0.6.1 during development.
+    # Dataset S-RM1: 8 subjects × 4 occasions, spherical
+    GOLDEN_S_RM1 = {
+        "W": 0.15144314,
+        "chi2": 10.80095224,
+        "df": 5,
+        "p_value": 0.05547251,
+        "epsilon_gg": 0.59684208,
+    }
+
+    # Dataset S-RM2: 8 subjects × 4 occasions, unequal variances
+    GOLDEN_S_RM2 = {
+        "W": 0.00108869,
+        "chi2": 39.04145387,
+        "df": 5,
+        "p_value": 2.3e-07,
+        "epsilon_gg": 0.34794993,
+    }
+
+    # Dataset S-RM3: 10 subjects × 3 occasions, approximately spherical
+    GOLDEN_S_RM3 = {
+        "W": 0.82218686,
+        "chi2": 1.56630072,
+        "df": 2,
+        "p_value": 0.45696414,
+        "epsilon_gg": 0.84903111,
+    }
+
+    @staticmethod
+    def _make_s_rm1():
+        """8 subjects × 4 occasions, spherical data."""
+        rng = np.random.default_rng(42)
+        subjects = 8
+        n_occasions = 4
+        means = [10, 11, 12, 13]
+        data = np.zeros((subjects, n_occasions))
+        for i in range(subjects):
+            subj_effect = rng.normal(0, 1)
+            for j in range(n_occasions):
+                data[i, j] = means[j] + subj_effect + rng.normal(0, 1.5)
+        return data
+
+    @staticmethod
+    def _make_s_rm2():
+        """8 subjects × 4 occasions, unequal variances (violates sphericity)."""
+        rng = np.random.default_rng(99)
+        subjects = 8
+        n_occasions = 4
+        means = [10, 10, 10, 10]
+        sds = [10, 1, 1, 1]  # occasion 0 has 10× the SD
+        data = np.zeros((subjects, n_occasions))
+        for i in range(subjects):
+            subj_effect = rng.normal(0, 2)
+            for j in range(n_occasions):
+                data[i, j] = means[j] + subj_effect + rng.normal(0, sds[j])
+        return data
+
+    @staticmethod
+    def _make_s_rm3():
+        """10 subjects × 3 occasions, approximately spherical."""
+        rng = np.random.default_rng(123)
+        subjects = 10
+        n_occasions = 3
+        means = [5, 6, 8]
+        data = np.zeros((subjects, n_occasions))
+        for i in range(subjects):
+            subj_effect = rng.normal(0, 0.5)
+            for j in range(n_occasions):
+                data[i, j] = means[j] + subj_effect + rng.normal(0, 1)
+        return data
+
+    def test_s_rm1_W_matches_pingouin(self):
+        """S-RM1: Mauchly's W matches pingouin golden value."""
+        data = self._make_s_rm1()
+        result = _compute_mauchly_sphericity(data)
+        assert result["W"] == pytest.approx(self.GOLDEN_S_RM1["W"], rel=1e-6)
+        assert result["chi2"] == pytest.approx(self.GOLDEN_S_RM1["chi2"], rel=1e-6)
+        assert result["df"] == self.GOLDEN_S_RM1["df"]
+        assert result["p_value"] == pytest.approx(self.GOLDEN_S_RM1["p_value"], rel=1e-6)
+        assert result["epsilon_gg"] == pytest.approx(self.GOLDEN_S_RM1["epsilon_gg"], rel=1e-6)
+
+    def test_s_rm1_not_sphericity_violated(self):
+        """S-RM1: Sphericity holds → NOT violated."""
+        data = self._make_s_rm1()
+        result = _compute_mauchly_sphericity(data)
+        assert result["p_value"] > 0.05
+        assert "sphericity_violated" not in result or not result.get("sphericity_violated")
+
+    def test_s_rm2_W_matches_pingouin(self):
+        """S-RM2: Mauchly's W matches pingouin golden value (violated)."""
+        data = self._make_s_rm2()
+        result = _compute_mauchly_sphericity(data)
+        assert result["W"] == pytest.approx(self.GOLDEN_S_RM2["W"], rel=1e-6)
+        assert result["chi2"] == pytest.approx(self.GOLDEN_S_RM2["chi2"], rel=1e-6)
+        assert result["df"] == self.GOLDEN_S_RM2["df"]
+        assert result["p_value"] == pytest.approx(self.GOLDEN_S_RM2["p_value"], rel=1e-6)
+        assert result["epsilon_gg"] == pytest.approx(self.GOLDEN_S_RM2["epsilon_gg"], rel=1e-6)
+
+    def test_s_rm2_sphericity_violated(self):
+        """S-RM2: Sphericity IS violated."""
+        data = self._make_s_rm2()
+        result = _compute_mauchly_sphericity(data)
+        assert result["p_value"] < 0.05
+
+    def test_s_rm3_W_matches_pingouin(self):
+        """S-RM3: Mauchly's W matches pingouin golden value."""
+        data = self._make_s_rm3()
+        result = _compute_mauchly_sphericity(data)
+        assert result["W"] == pytest.approx(self.GOLDEN_S_RM3["W"], rel=1e-6)
+        assert result["chi2"] == pytest.approx(self.GOLDEN_S_RM3["chi2"], rel=1e-6)
+        assert result["df"] == self.GOLDEN_S_RM3["df"]
+        assert result["p_value"] == pytest.approx(self.GOLDEN_S_RM3["p_value"], rel=1e-6)
+        assert result["epsilon_gg"] == pytest.approx(self.GOLDEN_S_RM3["epsilon_gg"], rel=1e-6)
+
+    def test_gg_epsilon_in_range(self):
+        """GG epsilon must be in [1/(k-1), 1]."""
+        for maker in [self._make_s_rm1, self._make_s_rm2, self._make_s_rm3]:
+            data = maker()
+            result = _compute_mauchly_sphericity(data)
+            k = data.shape[1]
+            assert 1.0 / (k - 1) <= result["epsilon_gg"] <= 1.0

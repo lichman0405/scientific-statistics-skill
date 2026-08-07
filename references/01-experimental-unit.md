@@ -283,7 +283,8 @@ within-unit observations, not independent samples.
 | 2 occasions, complete pairs | Paired t-test or Wilcoxon |
 | ≥3 balanced complete occasions | RM-ANOVA / Friedman / LMM |
 | Missing occasions | LMM preferred |
-| Irregular time spacing | LMM preferred |
+| Irregular spacing, continuous representation | LMM preferred |
+| Irregular spacing, categorical representation | RM-ANOVA still viable |
 | Treatment × time | LMM preferred (interaction model) |
 | Technical replicates unresolved | Classical methods blocked |
 | Independence not confirmed | All inferential blocked |
@@ -305,9 +306,10 @@ estimand. The Agent/user makes the final method choice.
 # Inspect
 python scripts/scistat.py repeated data.csv --response BET --occasion time \
   --experimental-unit synthesis_id --method inspect
-# Recommend
+# Recommend (with explicit time representation)
 python scripts/scistat.py repeated data.csv --response BET --occasion time \
-  --experimental-unit synthesis_id --method recommend
+  --experimental-unit synthesis_id --method recommend \
+  --occasion-representation categorical
 # Fit
 python scripts/scistat.py repeated data.csv --response BET --occasion time \
   --method paired_t --aggregation mean
