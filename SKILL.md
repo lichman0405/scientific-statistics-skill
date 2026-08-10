@@ -408,6 +408,9 @@ This produces:
    produce valid information criteria.
 9. All numerical outputs are JSON-strict: NaN and Infinity are replaced
    with `null` throughout the output contract.
+10. The formula LHS must equal the `--response` argument (plain column
+    names only; transformed responses are not supported in v0.2). A
+    mismatch blocks fitting/comparison with `FORMULA_RESPONSE_MISMATCH`.
 
 **Explicitly outside scope**: GLMM and non-linear mixed models, multiple
 crossed random effects, compound-symmetry / autoregressive residual

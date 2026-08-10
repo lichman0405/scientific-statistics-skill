@@ -1085,3 +1085,79 @@ def test_cli_hierarchy_experimental_unit_column(tmp_path):
     assert payload["summary"]["experimental_unit_count"] == 4
     assert payload["summary"]["experimental_unit_level"] == "sample"
     assert payload["summary"]["experimental_unit_override"]["column"] == "sample_id"
+
+
+# ===================================================================
+# F3 — Schema / runtime consistency (independent review fix)
+# ===================================================================
+
+
+def _load_hierarchy_schema():
+    import json as _json
+    from pathlib import Path
+
+    schema_path = Path(__file__).resolve().parents[1] / "schemas" / "hierarchy.schema.json"
+    return _json.loads(schema_path.read_text(encoding="utf-8"))
+
+
+def test_f3_schema_observation_role_enum_contains_container():
+    """schemas/hierarchy.schema.json must include 'container' in the
+    observation_role enum, matching hierarchy.py's OBSERVATION_ROLES."""
+    schema = _load_hierarchy_schema()
+    role_enum = schema["properties"]["observations"]["items"]["properties"]["observation_role"]["enum"]
+    assert "container" in role_enum
+    # Existing roles remain valid
+    for role in ("experimental_unit", "technical_replicate",
+                 "repeated_measure", "sub_observation", "unknown", None):
+        assert role in role_enum
+    # schema_version stays 0.2
+    assert schema["properties"]["schema_version"]["const"] == "0.2"
+
+
+def test_f3_schema_validates_container_payload():
+    """A hierarchy payload with observation_role='container' must validate
+    against the schema contract."""
+    import jsonschema
+
+    schema = _load_hierarchy_schema()
+    payload = {
+        "schema_version": "0.2",
+        "observations": [
+            {
+                "observation_id": "synthesis_B1",
+                "level": "synthesis_batch",
+                "parent_id": None,
+                "synthesis_id": "B1",
+                "sample_id": None,
+                "measurement_id": None,
+                "observation_role": "container",
+                "independence_status": None,
+                "batch_id": None,
+                "operator": None,
+                "instrument": None,
+                "time_point": None,
+                "cycle": None,
+                "response": None,
+                "status": None,
+            },
+            {
+                "observation_id": "S1",
+                "level": "sample",
+                "parent_id": "synthesis_B1",
+                "synthesis_id": "B1",
+                "sample_id": "B1/S1",
+                "measurement_id": None,
+                "observation_role": "experimental_unit",
+                "independence_status": "assumed",
+                "batch_id": None,
+                "operator": None,
+                "instrument": None,
+                "time_point": None,
+                "cycle": None,
+                "response": 10.0,
+                "status": "SUCCESS",
+            },
+        ],
+    }
+    # No exception = payload satisfies the schema contract
+    jsonschema.validate(instance=payload, schema=schema)

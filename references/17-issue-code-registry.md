@@ -110,6 +110,7 @@ or returns `fit_status` != `fitted` when the code is present.
 | `MODELS_NOT_NESTED` | error | reduced model not nested | yes | LRT invalid |
 | `FORMULA_PAIR_REQUIRED` | error | only one of formula_full/formula_reduced given | yes | both formulas required |
 | `FORMULA_CHECK_UNAVAILABLE` | error | formula expansion fails (missing columns etc.) | yes | cannot verify nesting |
+| `FORMULA_RESPONSE_MISMATCH` | blocking | formula LHS ≠ response argument | yes | fit/comparison would use a different response |
 | `NEGATIVE_LR_STATISTIC` | warning | negative LR statistic | no | numerical anomaly |
 | `COMPARISON_MODEL_FIT_FAILED` | error | nested fit failed | yes | comparison unavailable |
 

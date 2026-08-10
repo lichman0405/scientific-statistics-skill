@@ -1467,3 +1467,113 @@ def test_d2_batch_block_heuristic_candidates():
     assert "synthesis_batch" not in _SYNTHESIS_CANDIDATES
     for name in ("storage_day", "storage_time", "elapsed_day", "elapsed_time"):
         assert name in _OBSERVATION_LEVEL_CANDIDATES
+
+
+# ===================================================================
+# D3 — Operator / instrument diagnostics consistency gate
+# ===================================================================
+
+
+def _d3_operator_fixture(operator_first: bool = True) -> pd.DataFrame:
+    """Operator varies INSIDE the declared experimental unit (S1 has both
+    Alice and Bob).  Primary treatment × batch is consistent per unit."""
+    if operator_first:
+        operators = ["Alice", "Bob", "Alice", "Bob"]
+    else:
+        operators = ["Bob", "Alice", "Bob", "Alice"]
+    return pd.DataFrame({
+        "sample_id": ["S1", "S1", "S2", "S2"],
+        "treatment": ["Control", "Control", "Treatment", "Treatment"],
+        "batch": ["B1", "B1", "B1", "B1"],
+        "operator": operators,
+    })
+
+
+def test_d3_operator_varies_within_unit_blocks_nested_only():
+    """Operator varying inside the declared unit blocks the OPERATOR
+    diagnostic only — the primary treatment × batch diagnostic still runs."""
+    df = _d3_operator_fixture()
+    result = check_batch_confounding(
+        df,
+        treatment_column="treatment",
+        batch_column="batch",
+        experimental_unit_column="sample_id",
+        operator_column="operator",
+    )
+    # Primary diagnostic unaffected
+    assert result["diagnostic_evaluable"] is True
+    assert result["confounding_classification"] == SINGLE_BATCH_DESIGN
+    # Nested operator diagnostic not evaluable
+    op = result["operator_diagnostics"]
+    assert op["diagnostic_evaluable"] is False
+    assert op["confounding_classification"] is None
+    assert op["cross_tab"] is None
+    assert op["identifiability"]["treatment_effect_identifiable"] is None
+    op_codes = _codes(op["issues"])
+    assert "INCONSISTENT_NUISANCE_WITHIN_EXPERIMENTAL_UNIT" in op_codes
+    assert any(i.get("severity") == "blocking" for i in op["issues"])
+
+
+def test_d3_operator_blocking_row_order_invariant():
+    """Swapping the operator labels across rows must not change the nested
+    blocking outcome."""
+    r1 = check_batch_confounding(
+        _d3_operator_fixture(operator_first=True),
+        treatment_column="treatment", batch_column="batch",
+        experimental_unit_column="sample_id", operator_column="operator",
+    )
+    r2 = check_batch_confounding(
+        _d3_operator_fixture(operator_first=False),
+        treatment_column="treatment", batch_column="batch",
+        experimental_unit_column="sample_id", operator_column="operator",
+    )
+    assert r1["operator_diagnostics"]["diagnostic_evaluable"] is False
+    assert r2["operator_diagnostics"]["diagnostic_evaluable"] is False
+    assert _codes(r1["operator_diagnostics"]["issues"]) == _codes(r2["operator_diagnostics"]["issues"])
+
+
+def test_d3_instrument_varies_within_unit_blocks_nested_only():
+    """Instrument varying inside the declared unit blocks the INSTRUMENT
+    diagnostic only."""
+    df = pd.DataFrame({
+        "sample_id": ["S1", "S1", "S2", "S2"],
+        "treatment": ["Control", "Control", "Treatment", "Treatment"],
+        "batch": ["B1", "B1", "B1", "B1"],
+        "instrument": ["Inst1", "Inst2", "Inst1", "Inst2"],
+    })
+    result = check_batch_confounding(
+        df,
+        treatment_column="treatment",
+        batch_column="batch",
+        experimental_unit_column="sample_id",
+        instrument_column="instrument",
+    )
+    assert result["diagnostic_evaluable"] is True
+    inst = result["instrument_diagnostics"]
+    assert inst["diagnostic_evaluable"] is False
+    assert inst["confounding_classification"] is None
+    assert inst["cross_tab"] is None
+    inst_codes = _codes(inst["issues"])
+    assert "INCONSISTENT_NUISANCE_WITHIN_EXPERIMENTAL_UNIT" in inst_codes
+
+
+def test_d3_stable_operator_diagnostic_works():
+    """Operator consistent within each unit: the nested diagnostic runs
+    normally and remains evaluable."""
+    df = pd.DataFrame({
+        "sample_id": ["S1", "S1", "S2", "S2"],
+        "treatment": ["Control", "Control", "Treatment", "Treatment"],
+        "batch": ["B1", "B1", "B1", "B1"],
+        "operator": ["Alice", "Alice", "Bob", "Bob"],
+    })
+    result = check_batch_confounding(
+        df,
+        treatment_column="treatment",
+        batch_column="batch",
+        experimental_unit_column="sample_id",
+        operator_column="operator",
+    )
+    op = result["operator_diagnostics"]
+    assert op["diagnostic_evaluable"] is True
+    assert op["cross_tab"] is not None
+    assert op["confounding_classification"] is not None

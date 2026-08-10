@@ -6,9 +6,13 @@ structures: experiment -> synthesis_batch -> sample -> measurement -> sub_observ
 Two orthogonal concepts:
 1. **Observation role** — what role does this observation play?
    experimental_unit | technical_replicate | repeated_measure |
-   sub_observation | unknown
+   sub_observation | container | unknown
 2. **Independence status** — for experimental units, is scientific
    independence confirmed? confirmed | assumed | needs_confirmation
+
+`container` is an upper structural grouping (e.g. a synthesis batch under a
+sample-level experimental-unit override): NOT an independent experimental
+unit for the current claim; its independence_status should normally be null.
 
 These are separate because a synthesis_batch can BE an experimental unit
 while all its child measurements are technical_replicates.  The existence

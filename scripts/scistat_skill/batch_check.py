@@ -98,6 +98,61 @@ def _guess_column(df: pd.DataFrame, candidates: list[str]) -> str | None:
 # ===================================================================
 
 
+def _unit_incompatibility_issue() -> dict[str, Any]:
+    """Blocking issue for a proposed experimental unit that is
+    incompatible with the factor/nuisance assignment."""
+    return {
+        "code": "EXPERIMENTAL_UNIT_INCOMPATIBLE_WITH_ASSIGNMENT",
+        "severity": "blocking",
+        "message": (
+            "The proposed experimental unit is incompatible with the "
+            "factor/nuisance assignment. The unit may be too coarse. "
+            "Resolve the scientific experimental unit before "
+            "interpreting confounding."
+        ),
+    }
+
+
+def _nested_factor_nuisance_diagnostic(
+    df: pd.DataFrame,
+    factor_col: str | None,
+    nested_col: str | None,
+    factor_name: str,
+    nested_label: str,
+    synth_col: str | None,
+    eu_col: str | None,
+    obs_level_cols: list[str],
+    ind_status: str,
+    ind_source: str,
+) -> dict[str, Any]:
+    """Run a nested factor-vs-nuisance diagnostic WITH its own
+    unit-level consistency gate (e.g. treatment × operator,
+    treatment × instrument).
+
+    The nested diagnostic must never block a valid primary diagnostic:
+    when factor + nested column are inconsistent within the declared
+    experimental unit, only this nested report becomes non-evaluable
+    (no deduplication, no cross-tab, null classification).
+    """
+    nested_issues, nested_valid = _validate_unit_consistency(
+        df, factor_col, nested_col, synth_col, eu_col,
+        obs_level_cols, factor_name, nested_label,
+    )
+    if not nested_valid:
+        return _build_blocked_report(
+            df, factor_name, nested_label, ind_status, ind_source,
+            nested_issues + [_unit_incompatibility_issue()], nested_issues,
+        )
+    nested_eu = _build_experimental_unit_table(df, synth_col, eu_col)
+    nested_report = _check_factor_nuisance(
+        nested_eu, factor_col, nested_col, factor_name, nested_label,
+    )
+    nested_report["independence_status"] = ind_status
+    nested_report["independence_status_source"] = ind_source
+    nested_report["observation_count"] = len(df)
+    return nested_report
+
+
 def _build_blocked_report(
     df: pd.DataFrame,
     factor_name: str,
@@ -248,19 +303,9 @@ def check_batch_confounding(
     # Deduplicating to a representative row would fabricate a design that
     # does not exist — the outcome would depend on row order.
     if not consistency_valid:
-        blocking_issue = {
-            "code": "EXPERIMENTAL_UNIT_INCOMPATIBLE_WITH_ASSIGNMENT",
-            "severity": "blocking",
-            "message": (
-                "The proposed experimental unit is incompatible with the "
-                "factor/nuisance assignment. The unit may be too coarse. "
-                "Resolve the scientific experimental unit before "
-                "interpreting confounding."
-            ),
-        }
         return _build_blocked_report(
             df, factor_name, nuisance_name, ind_status, ind_source,
-            consistency_issues + [blocking_issue], consistency_issues,
+            consistency_issues + [_unit_incompatibility_issue()], consistency_issues,
         )
 
     # --- Step 2: Build diagnostic experimental-unit table ---
@@ -284,29 +329,23 @@ def check_batch_confounding(
     all_issues = consistency_issues + report.get("issues", [])
     report["issues"] = all_issues
 
-    # --- Operator diagnostics ---
+    # --- Operator diagnostics (own unit-level consistency gate) ---
+    # An invalid operator diagnostic must NOT block a valid primary
+    # treatment × batch diagnostic — only the nested report is affected.
     op_col = operator_column or _guess_column(df, _OPERATOR_CANDIDATES)
     if op_col and op_col in df.columns and op_col != factor_col and op_col != nuisance_col:
-        op_eu = _build_experimental_unit_table(df, synth_col, eu_col)
-        op_report = _check_factor_nuisance(
-            op_eu, factor_col, op_col, factor_name, "operator",
+        report["operator_diagnostics"] = _nested_factor_nuisance_diagnostic(
+            df, factor_col, op_col, factor_name, "operator",
+            synth_col, eu_col, obs_level_cols, ind_status, ind_source,
         )
-        op_report["independence_status"] = ind_status
-        op_report["independence_status_source"] = ind_source
-        op_report["observation_count"] = len(df)
-        report["operator_diagnostics"] = op_report
 
-    # --- Instrument diagnostics ---
+    # --- Instrument diagnostics (own unit-level consistency gate) ---
     inst_col = instrument_column or _guess_column(df, _INSTRUMENT_CANDIDATES)
     if inst_col and inst_col in df.columns and inst_col != factor_col and inst_col != nuisance_col:
-        inst_eu = _build_experimental_unit_table(df, synth_col, eu_col)
-        inst_report = _check_factor_nuisance(
-            inst_eu, factor_col, inst_col, factor_name, "instrument",
+        report["instrument_diagnostics"] = _nested_factor_nuisance_diagnostic(
+            df, factor_col, inst_col, factor_name, "instrument",
+            synth_col, eu_col, obs_level_cols, ind_status, ind_source,
         )
-        inst_report["independence_status"] = ind_status
-        inst_report["independence_status_source"] = ind_source
-        inst_report["observation_count"] = len(df)
-        report["instrument_diagnostics"] = inst_report
 
     return report
 

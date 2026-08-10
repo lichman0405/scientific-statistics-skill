@@ -410,6 +410,32 @@ def fit_mixed_model(
             "issues": validation["issues"],
         })
 
+    # --- Step 1b: Formula response must match the response argument ---
+    if formula is not None:
+        lhs = _formula_lhs(formula)
+        if lhs is None or lhs != response:
+            return _sanitize_json_value({
+                "fitted": False,
+                "fit_status": "blocked",
+                "validation": validation,
+                "fit_meta": None,
+                "fixed_effects": None,
+                "random_effects": None,
+                "fit_summary": None,
+                "convergence": None,
+                "issues": validation["issues"] + [{
+                    "code": "FORMULA_RESPONSE_MISMATCH",
+                    "severity": "blocking",
+                    "message": (
+                        f"Formula response does not match the response "
+                        f"argument. response argument: '{response}', "
+                        f"formula response: '{lhs}'. The formula LHS must "
+                        f"equal the response argument; transformed responses "
+                        f"are not supported in v0.2."
+                    ),
+                }],
+            })
+
     # --- Step 2: Build formula ---
     if formula is None:
         formula = _build_formula(response, fixed_effects)
@@ -586,6 +612,15 @@ def summarize_mixed_model(
     }
 
 
+def _formula_lhs(formula: str) -> str | None:
+    """Return the response (LHS) of an R-style formula, or None when the
+    formula has no '~'.  v0.2 supports plain column responses only —
+    transformed responses (e.g. log(y)) are not supported."""
+    if "~" not in formula:
+        return None
+    return formula.split("~", 1)[0].strip()
+
+
 def _formula_rhs_terms(formula: str, response: str) -> list[str]:
     """Split an R-style formula into its fixed-effect terms on the RHS.
 
@@ -691,6 +726,35 @@ def compare_nested_fixed_effect_models(
             })
 
         # --- Formula mode ---
+        # Both formula LHS values must equal the response argument; a
+        # mismatch means the comparison would silently fit different
+        # responses (or crash later), so it blocks explicitly.
+        lhs_full = _formula_lhs(formula_full)
+        lhs_reduced = _formula_lhs(formula_reduced)
+        if lhs_full is None or lhs_reduced is None \
+                or lhs_full != response or lhs_reduced != response:
+            issues.append({
+                "code": "FORMULA_RESPONSE_MISMATCH",
+                "severity": "blocking",
+                "message": (
+                    f"Formula response does not match the response argument. "
+                    f"response argument: '{response}', full formula response: "
+                    f"'{lhs_full}', reduced formula response: '{lhs_reduced}'. "
+                    f"Both formula LHS values must equal the response "
+                    f"argument; transformed responses are not supported "
+                    f"in v0.2."
+                ),
+            })
+            return _sanitize_json_value({
+                "comparison_valid": False,
+                "full_model": None,
+                "reduced_model": None,
+                "lr_statistic": None,
+                "lr_df": None,
+                "lr_pvalue": None,
+                "issues": issues,
+            })
+
         terms_full = _formula_rhs_terms(formula_full, response)
         terms_reduced = _formula_rhs_terms(formula_reduced, response)
 

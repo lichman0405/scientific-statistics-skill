@@ -1620,3 +1620,78 @@ def test_cli_mixed_synthesis_only_provenance(tmp_path):
     prov = payload["experimental_unit_provenance"]
     assert prov["source"] == "synthesis_column"
     assert prov["synthesis_column"] == "synthesis_id"
+
+
+# ===================================================================
+# F2 — Formula response / LHS consistency (independent review fix)
+# ===================================================================
+
+
+def test_f2_formula_lhs_mismatch_blocks_single_model():
+    """formula LHS != response argument must block fitting with
+    FORMULA_RESPONSE_MISMATCH."""
+    df = _make_longitudinal_interaction_data()
+    result = fit_mixed_model(
+        df, response="response", fixed_effects=["treatment"],
+        random_effects=["1"], grouping="sample_id",
+        formula="yield ~ treatment",
+    )
+    assert not result["fitted"]
+    codes = {i["code"] for i in result["issues"]}
+    assert "FORMULA_RESPONSE_MISMATCH" in codes
+    msgs = " ".join(str(i.get("message", "")) for i in result["issues"])
+    assert "response" in msgs
+    assert "yield" in msgs
+
+
+def test_f2_formula_lhs_mismatch_blocks_compare_full():
+    """Nested comparison with a mismatched FULL formula LHS must be
+    comparison_valid=false with FORMULA_RESPONSE_MISMATCH."""
+    df = _make_longitudinal_interaction_data()
+    comp = compare_nested_fixed_effect_models(
+        df, response="response",
+        fixed_effects_full=["treatment", "time"],
+        fixed_effects_reduced=["treatment", "time"],
+        random_effects=["1"], grouping="sample_id",
+        formula_full="yield ~ treatment * time",
+        formula_reduced="response ~ treatment + time",
+    )
+    assert not comp["comparison_valid"]
+    codes = {i["code"] for i in comp["issues"]}
+    assert "FORMULA_RESPONSE_MISMATCH" in codes
+    assert comp["lr_statistic"] is None
+    # Message lists the response argument and both formula responses
+    msgs = " ".join(str(i.get("message", "")) for i in comp["issues"])
+    assert "response argument" in msgs
+    assert "yield" in msgs
+
+
+def test_f2_formula_lhs_mismatch_blocks_compare_reduced():
+    """Nested comparison with a mismatched REDUCED formula LHS must be
+    comparison_valid=false with FORMULA_RESPONSE_MISMATCH."""
+    df = _make_longitudinal_interaction_data()
+    comp = compare_nested_fixed_effect_models(
+        df, response="response",
+        fixed_effects_full=["treatment", "time"],
+        fixed_effects_reduced=["treatment", "time"],
+        random_effects=["1"], grouping="sample_id",
+        formula_full="response ~ treatment * time",
+        formula_reduced="yield ~ treatment + time",
+    )
+    assert not comp["comparison_valid"]
+    codes = {i["code"] for i in comp["issues"]}
+    assert "FORMULA_RESPONSE_MISMATCH" in codes
+    assert comp["lr_statistic"] is None
+
+
+def test_f2_formula_lhs_consistent_single_model_still_fits():
+    """Matching LHS + response continues to fit normally."""
+    df = _make_longitudinal_interaction_data()
+    result = fit_mixed_model(
+        df, response="response", fixed_effects=["treatment", "time"],
+        random_effects=["1"], grouping="sample_id",
+        formula="response ~ treatment + time",
+    )
+    assert result["fitted"]
+    codes = {i["code"] for i in result["issues"]}
+    assert "FORMULA_RESPONSE_MISMATCH" not in codes
