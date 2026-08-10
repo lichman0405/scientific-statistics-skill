@@ -1,48 +1,43 @@
-# GitHub Release Draft — v0.2.1
-
-Draft content for the v0.2.1 release page. **Not yet created.** Assets
-are NOT uploaded in this step.
-
-## Summary
+# Scientific Statistics Skill v0.2.1
 
 v0.2.1 is a compatibility patch release.
 
 ## Fixed
 
 Python 3.10 installs SciPy 1.15.x under the declared dependency range
-(`scipy>=1.15,<2`). v0.2.0 used a SciPy 1.16-added `equal_var` keyword in
-`scipy.stats.f_oneway`, which raised `TypeError` on that combination.
-v0.2.1 removes that redundant keyword while preserving classical
-equal-variance ANOVA semantics — equal variance is `f_oneway`'s default,
-so no statistical-result contract changed.
+(`scipy>=1.15,<2`).
+
+v0.2.0 used the SciPy 1.16-added `equal_var` keyword in
+`scipy.stats.f_oneway`, which raised `TypeError` under SciPy 1.15.x.
+
+v0.2.1 removes the redundant keyword while preserving classical
+equal-variance ANOVA semantics. No statistical-result contract changed.
 
 ## Validation
 
-- Python 3.10 / SciPy 1.15.x: PASS (full suite)
+- Python 3.10 / SciPy 1.15.3: PASS
 - Python 3.11: PASS
 - Python 3.12: PASS
 - Python 3.13: PASS
-- no Pingouin runtime/test dependency (development-oracle only)
+- no Pingouin runtime/test dependency: PASS
 - full suite: 501 tests
 
 ## Also included
 
-- improved README (v0.2 productization)
+- README v0.2 productization
 - Agent Skill UX cleanup
-- GitHub Actions CI infrastructure (Python 3.10–3.13 matrix)
+- GitHub Actions CI matrix for Python 3.10–3.13
 
 ## Compatibility
 
-No intentional API or statistical-result contract break. v0.1 original
-tests still pass; legacy CLI commands and Python API retained.
+No intentional API or statistical-result contract break.
+Legacy v0.1 tests, CLI commands, and Python APIs remain supported.
 
 ## Known limitations
 
-See [docs/KNOWN_LIMITATIONS_V0.2.md](KNOWN_LIMITATIONS_V0.2.md).
+https://github.com/lichman0405/scientific-statistics-skill/blob/main/docs/KNOWN_LIMITATIONS_V0.2.md
 
-## Artifacts (for the release step)
+## Release artifacts
 
-```text
-scientific_statistics_skill-0.2.1-py3-none-any.whl
-scientific_statistics_skill-0.2.1.tar.gz
-```
+- scientific_statistics_skill-0.2.1-py3-none-any.whl
+- scientific_statistics_skill-0.2.1.tar.gz
