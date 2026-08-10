@@ -190,10 +190,34 @@ response ~ treatment * time + (1 | unit)
 
 ### Key limitations
 
-- Does NOT "solve" missing data bias — only valid if data are MAR
+- Does NOT "solve" missing data bias — only valid if data are MAR; the MAR
+  caveat must propagate to the final report
 - Random effects are assumed normally distributed
-- Fixed-effect inference is asymptotic normal (z), not t
+- Fixed-effect inference is asymptotic normal (z), not t; with few
+  independent experimental units, report the true independent-unit count
+  and avoid "certain"/"definitive"/"virtually proven" language even when
+  |z| is large
 - Fewer than 5 groups → unstable variance estimates (heuristic warning)
+
+### Interpretation safeguards
+
+- **Singular random structure ≠ absent variation.** A singular random
+  slope / covariance structure means the available data do not stably
+  support estimating that random-effects structure — NOT that slope
+  heterogeneity is absent, that specimens behave identically, or that the
+  random effect scientifically does not exist. Model simplification is an
+  identifiability / numerical decision, not proof of zero true variation.
+- **Continuous-time slope is a linear approximation.** A numeric-time
+  fitted slope is an average linear summary over the observed range
+  ("approximately linear over the observed range"), not proof that the
+  underlying process is linear.
+- **Baseline similarity ≠ successful randomization.** A baseline p > 0.05
+  supports "no substantial baseline imbalance in this response was
+  observed", not "randomization succeeded". Randomization is a design
+  property established by experimental provenance.
+- **LMM can use missing rows ≠ missingness harmless.** The MAR assumption
+  and the missingness pattern still shape the estimand; report both with
+  the model results.
 
 ## Missing repeated observations
 
@@ -210,6 +234,11 @@ Missing occasions are handled differently by each method:
 The `incomplete_units_excluded` count must always be reported.
 
 When missingness causes substantial unit loss, LMM is the preferred method.
+
+**MAR caveat**: LMM uses all available rows only under missing-at-random.
+"LMM can handle missing occasions" does not mean the missingness is
+harmless — the MAR assumption and the missingness pattern must propagate
+into the final report alongside the model results.
 
 ## Irregular time vs categorical representation
 

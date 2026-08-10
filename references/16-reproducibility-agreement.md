@@ -142,6 +142,9 @@ rounded values pingouin actually reports are frozen separately as
 - ❌ Auto-select ICC(1,1) vs ICC(A,1) vs ICC(C,1)
 - ❌ Classify as "poor" / "moderate" / "good" / "excellent"
 - ❌ Default to consistency when agreement is the question
+- ❌ Read high ICC(C) as interchangeability — consistency tolerates additive
+  bias; interchangeability is a stronger absolute-agreement claim that must
+  be judged against predefined acceptable limits
 
 ## Coefficient of Variation
 
@@ -241,6 +244,40 @@ absolute**.
 ### Heteroscedasticity check
 
 Spearman ρ between (method means) and |differences|. If |ρ| > 0.3, possible heteroscedasticity is flagged.
+
+## Correlation, agreement & calibration — interpretation rules
+
+- **Correlation ≠ agreement.** High Pearson/Spearman r (or high ICC(C))
+  does not mean two methods agree numerically or are interchangeable.
+  Agreement questions use agreement-specific quantities: Bland–Altman bias
+  and LoA with CIs.
+- **ICC consistency ≠ interchangeability.** ICC(C) tolerates additive bias.
+  Interchangeability is a stronger absolute-agreement claim judged against
+  predefined acceptable limits.
+- **Practical interchangeability requires an acceptance criterion.**
+  Bland–Altman reports bias, LoA, CIs, and a heteroscedasticity warning, but
+  without predefined acceptable limits the statistics alone do not define
+  what error is experimentally acceptable. Default wording: "Without a
+  predefined acceptable-difference criterion, practical interchangeability
+  cannot be established from the statistical agreement analysis alone." A
+  missing acceptance threshold is not itself evidence of disagreement. Only
+  when observed bias / LoA clearly indicate disagreement may the report add
+  "The current data do not support direct interchangeability"; practical
+  acceptability still depends on domain tolerance.
+- **Bland–Altman does not validate a calibration equation.** It quantifies
+  agreement between paired methods; it is not a calibration-validation
+  procedure.
+- **Same-data regression performance is in-sample.** Fitting a calibration
+  equation and computing R²/RMSE on the same paired samples yields a
+  derived / exploratory / in-sample relationship — not a "validated
+  calibration" or "validated conversion formula". Only independent or
+  properly external validation supports those terms (see
+  [18-claim-calibration.md](18-claim-calibration.md), rule L).
+- **OLS method-transfer limitation.** When both measurement methods carry
+  measurement error, ordinary OLS must not be presented without
+  qualification as a formal method-transfer calibration. Deming and
+  Passing–Bablok regression are out of current scope — record the boundary
+  rather than improvising an unvalidated substitute.
 
 ## Failed experiments and exclusion provenance
 
@@ -403,3 +440,5 @@ scistat reproducibility data.csv --response BET --target sample_id \
 - Repeated-measures Bland–Altman
 - Measurement-level hierarchical tech rep modeling
 - Bootstrap CI for VC-ICC
+- Deming regression
+- Passing–Bablok regression

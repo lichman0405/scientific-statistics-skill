@@ -41,12 +41,29 @@
 
 ## 6. Scientific interpretation
 
-[Interpret magnitude and direction. Avoid causal overclaiming.]
+### What the data support
+
+[Interpret magnitude and direction at the highest claim level the design
+and evidence actually earn — descriptive, inferential difference,
+adjusted/conditional, or (only with identification) causal. Avoid causal
+overclaiming.]
+
+### What the data do not establish
+
+[State explicitly what a naive reading might claim but this analysis cannot
+support — causality, equivalence, interchangeability, validation,
+generalization, optimality, absence of an effect, absence of variation.
+May be short for simple analyses.]
 
 ## 7. Limitations
 
-[Small n, unresolved hierarchy, batch confounding, model diagnostics, unsupported advanced analysis, etc.]
+[Small n, unresolved hierarchy, batch confounding, model diagnostics, conditional scope (successful outcomes only, observed range), unsupported advanced analysis, etc.]
 
 ## 8. Recommended next step
 
-[Repeat synthesis, collect independent replicates, move to mixed effects, use DOE, etc.]
+[Distinguish the kind of follow-up: replication (repeat same protocol),
+confirmation (independent test of a hypothesis), validation (test a derived
+relationship on independent data — do not use for exploratory follow-up),
+or optimization (explicit design with a stated objective). E.g.: repeat
+synthesis, collect independent replicates, move to mixed effects, plan a
+validation experiment, use DOE.]

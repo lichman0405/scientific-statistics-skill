@@ -19,8 +19,11 @@ Use this skill as a statistical copilot for experimental scientists. The primary
 8. Report effect size and uncertainty alongside p-values whenever the implemented method supports them.
 9. Correlation is not causation.
 10. If the data structure needed for a valid analysis is unknown, stop inferential analysis and ask only the missing high-impact questions.
+11. Statistical evidence must constrain the strength of the scientific claim — never let interpretation outrun the data.
 
 Read [references/00-principles.md](references/00-principles.md) and [references/01-experimental-unit.md](references/01-experimental-unit.md) whenever independence, replication, or data hierarchy is uncertain.
+
+Read [references/18-claim-calibration.md](references/18-claim-calibration.md) before writing any scientific interpretation. It defines the Claim Ladder (descriptive → inferential → adjusted → causal → validation/decision) and the hard wording rules below.
 
 ## v0.2 scope
 
@@ -268,6 +271,17 @@ Every inferential report should state:
 8. post-hoc correction if used;
 9. practical/scientific interpretation;
 10. limitations and next statistical step.
+
+**Claim calibration** — before finalizing, check every major interpretation
+against [references/18-claim-calibration.md](references/18-claim-calibration.md):
+locate the result on the Claim Ladder (L1 descriptive → L5 validation/decision)
+and explicitly separate *what the data support* from *what the data do not
+establish*. Prohibited shortcuts:
+
+- `p > 0.05` is not evidence of equivalence;
+- a statistical outlier flag is not evidence of measurement error;
+- an adjusted association is not causal proof;
+- an in-sample fit is not validation.
 
 ### Step 9 — Fit linear mixed-effects models
 
@@ -534,7 +548,9 @@ Before finalizing any analysis, verify:
 - [ ] technical replicates aggregated before Bland–Altman;
 - [ ] systematic rater bias flag reviewed if present;
 - [ ] duplicated target × rater cells resolved explicitly, not averaged away;
-- [ ] failed-synthesis exclusion provenance reported when a status column exists.
+- [ ] failed-synthesis exclusion provenance reported when a status column exists;
+- [ ] claim strength of each interpretation matches what the design and evidence support (Claim Ladder);
+- [ ] "what the data support" vs "what the data do not establish" are separated.
 
 ## Development and extension
 
