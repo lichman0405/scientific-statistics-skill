@@ -72,8 +72,21 @@ When raters are biased (MSJ >> MSE), ICC(A,1) < ICC(C,1).
 
 - **Complete**: every target measured by every rater
 - **Balanced**: every rater has the same number of observations
+- **Exactly one measurement per target × rater cell**
 
 Violation → classical ICC blocked. Use VC-ICC or nan_policy="omit".
+
+### Multiple measurements in one cell → BLOCKED
+
+If a target × rater cell holds more than one raw measurement, `compute_icc`
+returns `fit_status: "blocked"` with
+`UNBALANCED_OR_DUPLICATED_TARGET_RATER_MEASUREMENTS`.
+
+No silent `mean` / `median` / `first` / drop-duplicates aggregation is
+applied. Structural validation runs on the **raw** rows *before* any pivot,
+because `pivot_table` would otherwise average duplicates away invisibly.
+Classical ICC is not a technical-replicate aggregation engine — resolve
+replicates explicitly, or model them with variance components.
 
 ### API
 
@@ -96,6 +109,25 @@ result = compute_icc(
 
 Validated against pingouin 0.6.1 Wine dataset (8 wines × 4 judges).
 
+The dataset and the oracle values are **frozen literals** in
+`tests/fixtures/phase5_golden.py`. The test suite does **not** import
+pingouin at runtime — `pytest` passes in an environment where pingouin is
+not installed. Regenerate the fixture only via the development oracle
+environment:
+
+```powershell
+.\.oracle-venv\Scripts\python.exe scripts\dev\generate_phase5_golden.py
+```
+
+Asserted tolerance: **1e-6 absolute**, on `icc`, `F`, `df1`, `df2`,
+`p_value`, and both CI bounds for every one of the six variants.
+
+pingouin 0.6.1 prints its CI95 column rounded to 2 decimals. The oracle
+generator disables that display rounding before reading the oracle, so the
+frozen CI bounds are the full-precision values pingouin computes; the
+rounded values pingouin actually reports are frozen separately as
+`ci95_reported_*` and asserted in the tests as a cross-check.
+
 | Variant | ICC | F | df1 | df2 |
 |---|---|---|---|---|
 | ICC(1,1) | 0.727521 | 11.680026 | 7 | 24 |
@@ -114,8 +146,12 @@ Validated against pingouin 0.6.1 Wine dataset (8 wines × 4 judges).
 ## Coefficient of Variation
 
 ```
-CV = SD / |mean| × 100%
+CV = SD / mean × 100%
 ```
+
+The mean is used directly, **not** `|mean|`. CV is only interpretable on a
+ratio scale with a positive mean; non-positive means are blocked rather
+than rescued by an absolute value.
 
 ### Requirements
 
@@ -189,6 +225,8 @@ result = bland_altman_agreement(
 ### Golden validation
 
 Validated against pingouin 0.6.1 blandaltman dataset (30 paired observations).
+Frozen in `tests/fixtures/phase5_golden.py`; asserted tolerance **1e-6
+absolute**.
 
 | Statistic | Value |
 |---|---|
@@ -203,6 +241,37 @@ Validated against pingouin 0.6.1 blandaltman dataset (30 paired observations).
 ### Heteroscedasticity check
 
 Spearman ρ between (method means) and |differences|. If |ρ| > 0.3, possible heteroscedasticity is flagged.
+
+## Failed experiments and exclusion provenance
+
+A failed synthesis is **not** "just another NA". `inspect_reproducibility_structure`,
+`estimate_variance_components`, `compute_cv` and `recommend_reproducibility_method`
+accept an optional `status_column=` and return an `exclusion_provenance` block.
+
+The status vocabulary is the one already established in `mixed.py`
+(`_classify_exclusions`) — Phase 5 does not introduce a competing third
+vocabulary:
+
+| Category | Meaning |
+|---|---|
+| `FAILED` | Synthesis failed outright |
+| `NO_PRODUCT` | No material recovered |
+| `AMORPHOUS` | Product not crystalline |
+| `WRONG_PHASE` | Wrong phase obtained |
+| `OTHER_*` | Any other non-success label |
+
+Distinguished separately: **ordinary missing measurement** — a NaN response
+under a *success* status (e.g. a lost instrument reading).
+
+`exclusion_provenance` reports `original_experimental_units`,
+`analyzed_experimental_units`, `excluded_experimental_units`,
+`failed_synthesis_categories`, `ordinary_missing_measurement_count`, and
+emits `EXCLUDED_FAILED_SYNTHESIS`.
+
+**Conditional-estimate note.** Continuous reproducibility estimates are
+conditional on successful numeric outcomes. Failed syntheses are excluded
+from the numeric model but retained in the reported experimental universe —
+the denominator is never quietly rewritten to only the successful batches.
 
 ## Decision engine (REP rules)
 

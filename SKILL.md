@@ -439,6 +439,11 @@ method agreement, use the reproducibility analysis layer:
 python scripts/scistat.py reproducibility data.csv --response BET \
   --experimental-unit batch_id --method inspect
 
+# Inspect with measurement ids, session, and failed-synthesis provenance
+python scripts/scistat.py reproducibility data.csv --response BET \
+  --experimental-unit batch_id --measurement measurement_id \
+  --session run_day --repro-status-column status --method inspect
+
 # Get method recommendation
 python scripts/scistat.py reproducibility data.csv --response BET \
   --experimental-unit batch_id --target sample_id \
@@ -481,12 +486,14 @@ This produces:
 2. **ICC variant must be chosen, not auto-selected.** All six variants are returned. Python never selects ICC(1,1) vs ICC(A,1) vs ICC(C,1) automatically. The user/Agent must decide based on the scientific question.
 3. **No "poor/good/excellent" classification.** ICC values are reported as estimates with CIs. No automatic reliability classification is applied.
 4. **Classical ICC requires complete, balanced target × rater design.** Missing cells or unbalanced measurements block classical ICC. Use VC-ICC or `nan_policy="omit"` as alternatives.
+   - **More than one measurement in a target × rater cell is BLOCKED**, not averaged. `compute_icc()` validates the raw rows before pivoting and returns `UNBALANCED_OR_DUPLICATED_TARGET_RATER_MEASUREMENTS`. No silent mean/median/first aggregation is applied — resolve replicates explicitly, or model them with variance components.
 5. **Bland–Altman requires one independent pair per target.** Repeated measurements must be explicitly aggregated (mean/median) before Bland–Altman. Blocked otherwise.
 6. **CV requires ratio-scale measurements** (meaningful zero, all values > 0). Non-positive or near-zero means block CV computation.
 7. **Systematic rater bias** is flagged when detected (rater means differ substantially). ICC(A,1) and ICC(C,1) can differ dramatically — report both.
 8. **t-test for zero bias does NOT prove agreement.** "p > 0.05" for bias ≠ "methods agree". Absence of significant bias is not sufficient for acceptable agreement.
 9. **Independence must be confirmed** before any inferential reproducibility analysis.
 10. **Do not conflate repeatability, reproducibility, reliability, and agreement.** They are distinct questions requiring distinct tools.
+11. **Failed syntheses are not "just another NA".** Pass `--repro-status-column` / `status_column=` so failed, no-product, amorphous, and wrong-phase units are excluded from the numeric model but retained in the reported experimental universe via `exclusion_provenance`. Continuous reproducibility estimates are conditional on successful numeric outcomes — never quietly rewrite the denominator to only the successful batches.
 
 Read [references/16-reproducibility-agreement.md](references/16-reproducibility-agreement.md) for the full reproducibility/reliability/agreement model.
 
@@ -532,6 +539,8 @@ Before finalizing any analysis, verify:
 - [ ] (v0.2 Phase 5) repeatability, reproducibility, reliability, agreement are distinct
 - [ ] (v0.2 Phase 5) technical replicates aggregated before Bland–Altman
 - [ ] (v0.2 Phase 5) systematic rater bias flag reviewed if present
+- [ ] (v0.2 Phase 5) duplicated target × rater cells resolved explicitly, not averaged away
+- [ ] (v0.2 Phase 5) failed-synthesis exclusion provenance reported when a status column exists
 
 ## Development and extension
 

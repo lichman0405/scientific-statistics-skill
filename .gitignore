@@ -33,3 +33,6 @@ desktop.ini
 # Build artifacts
 *.egg
 *.whl
+
+# Oracle environment (development-only pingouin)
+.oracle-venv/

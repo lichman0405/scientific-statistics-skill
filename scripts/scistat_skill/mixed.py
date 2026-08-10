@@ -184,7 +184,11 @@ _RE_RAW_COV_NEAR_SINGULAR_CONDITION: float = 1e6
 # Optimizer chain
 # ===================================================================
 
-_OPTIMIZER_CHAIN = ["lbfgs", "bfgs", "cg"]
+# Gradient-based optimizers first; "nm" (Nelder-Mead) as a robust
+# derivative-free fallback — on poorly-scaled random-slope predictors the
+# gradient optimizers can stall while nm still converges (statsmodels'
+# own advice: "trying a different optimizer may help").
+_OPTIMIZER_CHAIN = ["lbfgs", "bfgs", "cg", "nm"]
 
 
 # ===================================================================
@@ -890,7 +894,10 @@ def _validate_response(df: pd.DataFrame, response: str) -> dict[str, Any]:
 
     col = df[response]
 
-    if not np.issubdtype(col.dtype, np.number):
+    # is_numeric_dtype (not np.issubdtype): pandas 3.0 string columns carry
+    # StringDtype, which numpy 2.5 rejects inside issubdtype with a TypeError
+    # instead of answering False.
+    if not pd.api.types.is_numeric_dtype(col.dtype):
         issues.append({
             "code": ISSUE_NON_NUMERIC_RESPONSE,
             "severity": "blocking",
@@ -1081,7 +1088,7 @@ def _validate_fixed_effects(df: pd.DataFrame, fixed_effects: list[str]) -> dict[
             info["is_constant"] = True
         else:
             info["is_constant"] = False
-            if np.issubdtype(series.dtype, np.number):
+            if pd.api.types.is_numeric_dtype(series.dtype):
                 valid = series.dropna()
                 info["min"] = round(float(valid.min()), 6)
                 info["max"] = round(float(valid.max()), 6)
@@ -1094,7 +1101,7 @@ def _validate_fixed_effects(df: pd.DataFrame, fixed_effects: list[str]) -> dict[
     # This is a WARNING, not a rank-deficiency check.
     numeric_cols = [
         c for c in fixed_effects
-        if np.issubdtype(df[c].dtype, np.number) and df[c].nunique() > 1
+        if pd.api.types.is_numeric_dtype(df[c].dtype) and df[c].nunique() > 1
     ]
     if len(numeric_cols) >= 2:
         try:

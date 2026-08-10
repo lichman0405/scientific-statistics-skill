@@ -47,7 +47,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats as scipy_stats
 
-from .mixed import fit_mixed_model, validate_mixed_model_spec
+from .mixed import _classify_exclusions, fit_mixed_model, validate_mixed_model_spec
 
 # ===================================================================
 # Issue codes
@@ -56,6 +56,7 @@ from .mixed import fit_mixed_model, validate_mixed_model_spec
 ISSUE_BALANCED_DESIGN_REQUIRED = "CLASSICAL_ICC_REQUIRES_COMPLETE_BALANCED_DESIGN"
 ISSUE_MISSING_CELLS = "MISSING_TARGET_RATER_CELLS_DETECTED"
 ISSUE_UNBALANCED_MEASUREMENTS = "UNBALANCED_MEASUREMENTS_PER_TARGET"
+ISSUE_DUPLICATE_TARGET_RATER = "UNBALANCED_OR_DUPLICATED_TARGET_RATER_MEASUREMENTS"
 ISSUE_CV_NEAR_ZERO_MEAN = "CV_NOT_INTERPRETABLE_NEAR_ZERO_MEAN"
 ISSUE_CV_NON_POSITIVE_MEAN = "CV_INTERPRETATION_REQUIRES_POSITIVE_RATIO_SCALE"
 ISSUE_CV_SCALE_CONFIRMATION = "CV_RATIO_SCALE_CONFIRMATION_REQUIRED"
@@ -67,6 +68,126 @@ ISSUE_CORRELATION_NOT_AGREEMENT = "ASSOCIATION_NOT_AGREEMENT"
 ISSUE_EXCLUDED_FAILED_SYNTHESIS = "EXCLUDED_FAILED_SYNTHESIS"
 ISSUE_AGGREGATION_MEAN_APPLIED = "TECHNICAL_REPLICATES_AGGREGATED_MEAN"
 ISSUE_AGGREGATION_MEDIAN_APPLIED = "TECHNICAL_REPLICATES_AGGREGATED_MEDIAN"
+
+# ===================================================================
+# Failed-synthesis provenance
+# ===================================================================
+
+# Reuses the status vocabulary already established in mixed.py
+# (_classify_exclusions): FAILED, NO_PRODUCT, AMORPHOUS, WRONG_PHASE,
+# plus OTHER_* for unrecognised non-success labels. Phase 5 does NOT
+# introduce a competing third vocabulary.
+
+CONDITIONAL_ESTIMATE_NOTE = (
+    "Continuous reproducibility estimates are conditional on successful "
+    "numeric outcomes. Failed syntheses are excluded from the numeric "
+    "model but retained in the reported experimental universe."
+)
+
+
+def _build_exclusion_provenance(
+    df: pd.DataFrame,
+    *,
+    experimental_unit: str | None,
+    response: str | None,
+    status_column: str | None,
+) -> dict[str, Any]:
+    """Separate failed syntheses from ordinary missing measurements.
+
+    Returns structured provenance distinguishing:
+      * failed-synthesis categories (FAILED / NO_PRODUCT / AMORPHOUS /
+        WRONG_PHASE / OTHER_*), classified via mixed._classify_exclusions
+      * ordinary missing measurements (NaN response, status success or
+        status unknown)
+
+    A failed synthesis is never silently collapsed into "just another NA".
+    """
+    provenance: dict[str, Any] = {
+        "status_column": status_column,
+        "conditional_note": CONDITIONAL_ESTIMATE_NOTE,
+    }
+
+    unit_ok = experimental_unit is not None and experimental_unit in df.columns
+    original_units = int(df[experimental_unit].nunique()) if unit_ok else None
+
+    failed_mask = pd.Series(False, index=df.index)
+    failed_categories: dict[str, int] = {}
+
+    if status_column and status_column in df.columns:
+        classification = _classify_exclusions(df, status_column, None)
+        failed_categories = dict(classification.get("reasons", {}))
+        failed_categories.pop("EXPLICITLY_EXCLUDED", None)
+
+        status_lower = df[status_column].fillna("").astype(str).str.strip().str.lower()
+        success_labels = {"success", "ok", "pass", "good", ""}
+        failed_mask = ~status_lower.isin(success_labels)
+
+    # Ordinary missing = NaN response that is NOT attributable to a
+    # recorded non-success status.
+    if response is not None and response in df.columns:
+        missing_mask = df[response].isna()
+        ordinary_missing_mask = missing_mask & ~failed_mask
+    else:
+        missing_mask = pd.Series(False, index=df.index)
+        ordinary_missing_mask = missing_mask
+
+    analyzed_mask = ~failed_mask & ~missing_mask
+
+    provenance["original_experimental_units"] = original_units
+    provenance["failed_synthesis_categories"] = failed_categories
+    provenance["failed_synthesis_row_count"] = int(failed_mask.sum())
+    provenance["ordinary_missing_measurement_count"] = int(ordinary_missing_mask.sum())
+    provenance["analyzed_row_count"] = int(analyzed_mask.sum())
+
+    if unit_ok:
+        analyzed_units = df.loc[analyzed_mask, experimental_unit].nunique()
+        provenance["analyzed_experimental_units"] = int(analyzed_units)
+        provenance["excluded_experimental_units"] = int(
+            (original_units or 0) - int(analyzed_units)
+        )
+        failed_units = sorted(
+            {str(u) for u in df.loc[failed_mask, experimental_unit].unique()}
+        )
+        provenance["failed_experimental_unit_ids"] = failed_units[:50]
+    else:
+        provenance["analyzed_experimental_units"] = None
+        provenance["excluded_experimental_units"] = None
+        provenance["failed_experimental_unit_ids"] = []
+
+    issues: list[dict[str, Any]] = []
+    if failed_categories:
+        issues.append({
+            "code": ISSUE_EXCLUDED_FAILED_SYNTHESIS,
+            "severity": "info",
+            "detail": (
+                f"{provenance['failed_synthesis_row_count']} row(s) excluded as "
+                f"non-success syntheses. Breakdown: {failed_categories}. "
+                "These are reported, never silently dropped. "
+                + CONDITIONAL_ESTIMATE_NOTE
+            ),
+            "failed_synthesis_categories": failed_categories,
+            "ordinary_missing_measurement_count": provenance[
+                "ordinary_missing_measurement_count"
+            ],
+        })
+    provenance["issues"] = issues
+
+    return provenance
+
+
+def _drop_failed_and_missing(
+    df: pd.DataFrame,
+    *,
+    response: str,
+    status_column: str | None,
+) -> pd.DataFrame:
+    """Return only rows with a successful status and a numeric response."""
+    work = df
+    if status_column and status_column in work.columns:
+        status_lower = work[status_column].fillna("").astype(str).str.strip().str.lower()
+        success_labels = {"success", "ok", "pass", "good", ""}
+        work = work[status_lower.isin(success_labels)]
+    return work.dropna(subset=[response])
 
 # ===================================================================
 # Aggregation policy
@@ -153,11 +274,20 @@ def inspect_reproducibility_structure(
     session: str | None = None,
     response: str | None = None,
     independence_status: str = "assumed",
+    status_column: str | None = None,
 ) -> dict[str, Any]:
     """Inspect reproducibility structure in a DataFrame.
 
     Identifies experimental units, measurement replicates, methods,
-    instruments, operators, and nesting/crossing patterns.
+    instruments, operators, sessions, and nesting/crossing patterns.
+
+    Output contract
+    ---------------
+    ``measurements_per_unit`` is ALWAYS a summary dict with keys
+    ``min`` / ``max`` / ``mean`` / ``distribution``. It never changes
+    type based on which optional arguments were supplied. Distinct
+    measurement identifiers are reported separately under
+    ``unique_measurement_ids_per_unit``.
 
     Parameters
     ----------
@@ -175,9 +305,12 @@ def inspect_reproducibility_structure(
     operator : str or None
         Column identifying the operator.
     session : str or None
-        Column identifying day/session.
+        Column identifying day/session. Reported as session levels,
+        sessions per target, and session nesting/crossing.
     response : str or None
         Numeric response column.
+    status_column : str or None
+        Column carrying synthesis status for failed-synthesis provenance.
 
     Returns
     -------
@@ -192,15 +325,27 @@ def inspect_reproducibility_structure(
             "missing_columns": missing,
         }
 
+    exclusion_provenance = _build_exclusion_provenance(
+        df,
+        experimental_unit=experimental_unit,
+        response=response,
+        status_column=status_column,
+    )
+
     n_total = len(df)
-    valid = df.dropna(subset=[response]) if response else df
+    if response:
+        valid = _drop_failed_and_missing(
+            df, response=response, status_column=status_column
+        )
+    else:
+        valid = df
     n_valid = len(valid)
     n_missing = n_total - n_valid
 
     n_units = valid[experimental_unit].nunique() if experimental_unit in valid.columns else 0
 
-    # Measurements per experimental unit
-    if experimental_unit in valid.columns:
+    # Measurements per experimental unit — ALWAYS a summary dict.
+    if experimental_unit in valid.columns and n_valid > 0:
         counts = valid.groupby(experimental_unit).size()
         measurements_per_unit = {
             "min": int(counts.min()),
@@ -210,63 +355,143 @@ def inspect_reproducibility_structure(
         }
         balanced = counts.nunique() == 1
     else:
-        measurements_per_unit = {}
+        measurements_per_unit = {"min": 0, "max": 0, "mean": 0.0, "distribution": {}}
         balanced = True
 
-    # Technical replicate detection: multiple distinct measurements per unit
+    # Distinct measurement identifiers per unit — SEPARATE field.
+    unique_measurement_ids_per_unit: dict[str, Any] = {}
     has_tech_reps = False
     tech_rep_count = 0
-    duplicated_records: list[dict] = []
-    if experimental_unit in valid.columns and measurement is not None and measurement in valid.columns:
-        measurements_per_unit = valid.groupby(experimental_unit)[measurement].nunique()
-        has_tech_reps = (measurements_per_unit > 1).any()
+    if (
+        experimental_unit in valid.columns
+        and measurement is not None
+        and measurement in valid.columns
+        and n_valid > 0
+    ):
+        unique_ids = valid.groupby(experimental_unit)[measurement].nunique()
+        unique_measurement_ids_per_unit = {
+            "min": int(unique_ids.min()),
+            "max": int(unique_ids.max()),
+            "mean": round(float(unique_ids.mean()), 2),
+        }
+        has_tech_reps = bool((unique_ids > 1).any())
         if has_tech_reps:
-            tech_rep_count = int(measurements_per_unit[measurements_per_unit > 1].sum())
+            tech_rep_count = int(unique_ids[unique_ids > 1].sum())
 
-    # Duplicate (unit, response) detection for reproducibility
-    if experimental_unit in valid.columns and response:
-        unit_resp_dups = valid.duplicated(subset=[experimental_unit, response], keep=False)
-        if unit_resp_dups.any():
-            dup_mask = valid.loc[unit_resp_dups, [experimental_unit]].drop_duplicates()
-            for _, row in dup_mask.iterrows():
-                duplicated_records.append({"unit": str(row[experimental_unit])})
+    # Duplicate-record detection.
+    #
+    # Two independent technical measurements may legitimately share the
+    # same numeric value. Record duplication is therefore NEVER inferred
+    # from response equality. It is determined by identity columns only.
+    exact_duplicate_row_count = int(valid.duplicated(keep="first").sum()) if n_valid else 0
 
-    # Method/instrument detection
+    duplicate_measurement_identity_count = 0
+    duplicated_records: list[dict] = []
+    if (
+        experimental_unit in valid.columns
+        and measurement is not None
+        and measurement in valid.columns
+        and n_valid > 0
+    ):
+        identity_cols = [experimental_unit, measurement]
+        dup_mask = valid.duplicated(subset=identity_cols, keep="first")
+        duplicate_measurement_identity_count = int(dup_mask.sum())
+        if duplicate_measurement_identity_count:
+            for _, row in valid.loc[dup_mask, identity_cols].drop_duplicates().iterrows():
+                duplicated_records.append({
+                    "unit": str(row[experimental_unit]),
+                    "measurement": str(row[measurement]),
+                })
+
+    # Method/instrument/operator/session detection
     methods: list[str] = []
     instruments: list[str] = []
     operators: list[str] = []
+    sessions: list[str] = []
     if method_column is not None and method_column in valid.columns:
         methods = valid[method_column].unique().tolist()
     if instrument is not None and instrument in valid.columns:
         instruments = valid[instrument].unique().tolist()
     if operator is not None and operator in valid.columns:
         operators = valid[operator].unique().tolist()
+    if session is not None and session in valid.columns:
+        sessions = valid[session].unique().tolist()
 
     # Nesting/crossing summary
     nesting_summary: dict[str, str] = {}
-    if method_column and instrument:
-        # Check if each method uses exactly one instrument
+    if method_column and instrument and method_column in valid.columns and instrument in valid.columns:
         cross = valid.groupby(method_column)[instrument].nunique()
-        if cross.max() == 1:
+        if len(cross) and cross.max() == 1:
             nesting_summary["method_instrument"] = "nested"
         else:
             nesting_summary["method_instrument"] = "crossed_or_partial"
+
+    # Session structure
+    session_summary: dict[str, Any] = {}
+    if session is not None and session in valid.columns and n_valid > 0:
+        session_summary["n_sessions"] = int(valid[session].nunique())
+        unit_key = target if (target and target in valid.columns) else experimental_unit
+        if unit_key in valid.columns:
+            per_target = valid.groupby(unit_key)[session].nunique()
+            session_summary["sessions_per_target"] = {
+                "min": int(per_target.min()),
+                "max": int(per_target.max()),
+                "mean": round(float(per_target.mean()), 2),
+            }
+            sessions_per_unit = valid.groupby(session)[unit_key].nunique()
+            total_units = valid[unit_key].nunique()
+            if int(per_target.max()) == 1:
+                nesting_summary["session_target"] = "nested"
+            elif len(sessions_per_unit) and int(sessions_per_unit.min()) == total_units:
+                nesting_summary["session_target"] = "crossed"
+            else:
+                nesting_summary["session_target"] = "crossed_or_partial"
 
     # Target structure
     n_targets = n_units
     if target is not None and target in valid.columns:
         n_targets = valid[target].nunique()
 
-    # Missing cells (target × rater/method)
+    # Missing cells (target x rater/method)
     missing_cells = 0
-    if target is not None and method_column is not None:
+    issues: list[dict[str, Any]] = list(exclusion_provenance.get("issues", []))
+    if target is not None and method_column is not None and n_valid > 0:
         pivot = valid.pivot_table(
             index=target, columns=method_column, values=response, aggfunc="count"
         )
         missing_cells = int(pivot.isna().sum().sum())
         complete = missing_cells == 0
+        if missing_cells:
+            issues.append({
+                "code": ISSUE_MISSING_CELLS,
+                "severity": "warning",
+                "detail": (
+                    f"{missing_cells} target x rater cell(s) have no measurement. "
+                    "Classical ICC requires a complete design."
+                ),
+                "missing_cells": missing_cells,
+            })
+        over_filled = int((pivot > 1).sum().sum()) if pivot.size else 0
+        if over_filled:
+            issues.append({
+                "code": ISSUE_UNBALANCED_MEASUREMENTS,
+                "severity": "warning",
+                "detail": (
+                    f"{over_filled} target x rater cell(s) contain more than one "
+                    "measurement. Classical ICC requires exactly one observation "
+                    "per cell; resolve technical replicates explicitly first."
+                ),
+                "cells_with_multiple_measurements": over_filled,
+            })
     else:
-        complete = True  # trivially complete if no target×rater structure
+        complete = True  # trivially complete if no target x rater structure
+
+    if not balanced:
+        issues.append({
+            "code": ISSUE_UNBALANCED_MEASUREMENTS,
+            "severity": "warning",
+            "detail": "Experimental units do not all have the same number of measurements.",
+        })
 
     return _sanitize_json_value({
         "n_observations": n_total,
@@ -275,17 +500,24 @@ def inspect_reproducibility_structure(
         "n_experimental_units": n_units,
         "n_targets": n_targets,
         "measurements_per_unit": measurements_per_unit,
+        "unique_measurement_ids_per_unit": unique_measurement_ids_per_unit,
         "balanced": balanced,
         "complete": complete,
         "missing_cells": missing_cells,
         "has_technical_replicates": has_tech_reps,
         "technical_replicate_count": tech_rep_count,
-        "duplicated_unit_records": duplicated_records[:50],
+        "exact_duplicate_row_count": exact_duplicate_row_count,
+        "duplicate_measurement_identity_count": duplicate_measurement_identity_count,
+        "duplicated_measurement_identities": duplicated_records[:50],
         "methods": [str(m) for m in methods],
         "instruments": [str(i) for i in instruments],
         "operators": [str(o) for o in operators],
+        "sessions": [str(s) for s in sessions],
+        "session_summary": session_summary,
         "nesting_summary": nesting_summary,
         "independence_status": independence_status,
+        "exclusion_provenance": exclusion_provenance,
+        "issues": issues,
     })
 
 
@@ -301,6 +533,7 @@ def estimate_variance_components(
     response: str,
     independence_status: str = "assumed",
     scale_type: str = "unknown",
+    status_column: str | None = None,
 ) -> dict[str, Any]:
     """Estimate within/between variance components via two-level random intercept.
 
@@ -339,7 +572,15 @@ def estimate_variance_components(
             "missing": [c for c in [experimental_unit, response] if c not in df.columns],
         }
 
-    valid = df.dropna(subset=[response]).copy()
+    exclusion_provenance = _build_exclusion_provenance(
+        df,
+        experimental_unit=experimental_unit,
+        response=response,
+        status_column=status_column,
+    )
+    valid = _drop_failed_and_missing(
+        df, response=response, status_column=status_column
+    ).copy()
     n_obs = len(valid)
     n_units = valid[experimental_unit].nunique()
 
@@ -424,6 +665,12 @@ def estimate_variance_components(
         "observations_per_unit": obs_summary,
         "grand_mean": grand_mean,
         "scale_type": scale_type,
+        "exclusion_provenance": exclusion_provenance,
+        "conditional_estimate_note": (
+            CONDITIONAL_ESTIMATE_NOTE
+            if exclusion_provenance.get("failed_synthesis_row_count", 0)
+            else None
+        ),
         "convergence": fit_result.get("convergence"),
         "convergence_warning": (
             not fit_result.get("convergence", {}).get("converged", True)
@@ -571,13 +818,68 @@ def compute_icc(
             "hint": "nan_policy must be 'raise' or 'omit'.",
         }
 
-    # Pivot to wide format to check balance
-    pivot = df.pivot_table(
+    # ------------------------------------------------------------------
+    # Structural gate on RAW cells, BEFORE any pivot.
+    #
+    # pivot_table() silently aggregates with aggfunc="mean". Classical ICC
+    # is not a technical-replicate aggregation engine, so a cell holding
+    # more than one raw measurement must BLOCK rather than be averaged,
+    # dropped, or reduced to first/median. The caller has to resolve the
+    # replicate structure explicitly.
+    # ------------------------------------------------------------------
+    raw = df.dropna(subset=[response])
+    if raw.empty:
+        return {
+            "fit_status": "invalid",
+            "error": "INSUFFICIENT_DATA",
+            "hint": "No non-missing response values.",
+        }
+
+    cell_counts = raw.groupby([target, rater], observed=True).size()
+    over_filled = cell_counts[cell_counts > 1]
+    if len(over_filled) > 0:
+        return {
+            "fit_status": "blocked",
+            "error": ISSUE_DUPLICATE_TARGET_RATER,
+            "hint": (
+                "One or more target x rater cells contain more than one "
+                "measurement. Classical ICC requires exactly one observation "
+                "per cell. Aggregate technical replicates explicitly (or model "
+                "them with variance components) before computing classical ICC. "
+                "No silent mean/median/first aggregation is applied."
+            ),
+            "cells_with_multiple_measurements": int(len(over_filled)),
+            "max_measurements_per_cell": int(cell_counts.max()),
+            "example_cells": [
+                {"target": str(t), "rater": str(r), "n_measurements": int(c)}
+                for (t, r), c in list(over_filled.items())[:10]
+            ],
+        }
+
+    # Every rater must rate the same set of targets for a complete design.
+    rater_sets = raw.groupby(rater, observed=True)[target].apply(
+        lambda s: frozenset(s.unique())
+    )
+    distinct_rater_sets = set(rater_sets.tolist())
+
+    # Pivot to wide format to check balance (safe: one raw row per cell)
+    pivot = raw.pivot_table(
         index=target, columns=rater, values=response, observed=True
     )
 
-    has_missing = pivot.isna().any().any()
+    has_missing = bool(pivot.isna().to_numpy().any())
     original_targets = pivot.shape[0]
+
+    if len(distinct_rater_sets) > 1 and not has_missing:
+        return {
+            "fit_status": "blocked",
+            "error": ISSUE_BALANCED_DESIGN_REQUIRED,
+            "hint": (
+                "Raters do not all cover the same set of targets. "
+                "Classical ICC requires a complete crossed design."
+            ),
+            "n_distinct_rater_target_sets": int(len(distinct_rater_sets)),
+        }
 
     if has_missing:
         if nan_policy == "omit":
@@ -592,7 +894,7 @@ def compute_icc(
                     "variance_component_icc for unbalanced designs."
                 ),
                 "original_targets": original_targets,
-                "targets_with_missing": int(pivot.isna().any(axis=1).sum()),
+                "targets_with_missing": int(pivot.isna().any(axis=1).to_numpy().sum()),
             }
 
     retained_targets = pivot.shape[0]
@@ -833,10 +1135,15 @@ def compute_cv(
     pooled_within: bool = False,
     between: bool = False,
     variance_decomposition: dict[str, Any] | None = None,
+    status_column: str | None = None,
 ) -> dict[str, Any]:
     """Compute coefficient(s) of variation.
 
-    CV = SD / |mean| × 100%
+    CV = SD / mean × 100%
+
+    The mean is used directly, NOT |mean|. CV is only interpretable on a
+    ratio scale with a positive mean; non-positive means are blocked
+    rather than rescued by an absolute value.
 
     Requires ratio-scale measurement (meaningful zero, positive mean).
     NOT translation-invariant — CV changes if a constant is added.
@@ -871,12 +1178,20 @@ def compute_cv(
             "missing": [response],
         }
 
-    valid = df.dropna(subset=[response]).copy()
-    values = valid[response].values
+    exclusion_provenance = _build_exclusion_provenance(
+        df,
+        experimental_unit=experimental_unit,
+        response=response,
+        status_column=status_column,
+    )
+    valid = _drop_failed_and_missing(
+        df, response=response, status_column=status_column
+    ).copy()
+    values = np.asarray(valid[response].to_numpy(), dtype=float)
     grand_mean = float(np.mean(values))
     n = len(values)
 
-    issues = []
+    issues: list[dict[str, Any]] = list(exclusion_provenance.get("issues", []))
 
     # Scale type check
     if scale_type not in ("ratio",):
@@ -921,6 +1236,7 @@ def compute_cv(
         "grand_mean": round(grand_mean, 8),
         "n_observations": n,
         "scale_type": scale_type,
+        "exclusion_provenance": exclusion_provenance,
         "issues": issues,
     }
 
@@ -935,7 +1251,7 @@ def compute_cv(
     if per_unit and experimental_unit in valid.columns:
         per_unit_cvs = {}
         for unit, group in valid.groupby(experimental_unit):
-            gv = group[response].values
+            gv = np.asarray(group[response].to_numpy(), dtype=float)
             gmean = float(np.mean(gv))
             if gmean > 1e-10 and len(gv) >= 2:
                 per_unit_cvs[str(unit)] = round(float(np.std(gv, ddof=1)) / gmean * 100.0, 6)
@@ -946,7 +1262,7 @@ def compute_cv(
         within_vars = []
         within_weights = []
         for unit, group in valid.groupby(experimental_unit):
-            gv = group[response].values
+            gv = np.asarray(group[response].to_numpy(), dtype=float)
             if len(gv) >= 2:
                 within_vars.append(float(np.var(gv, ddof=1)))
                 within_weights.append(len(gv) - 1)
@@ -1075,6 +1391,7 @@ def bland_altman_agreement(
     unpaired = pivot[pivot[method_a].isna() | pivot[method_b].isna()]
 
     n_pairs = len(paired)
+    n_original_targets = len(pivot)
     n_excluded = len(unpaired)
 
     if n_pairs < 2:
@@ -1085,8 +1402,8 @@ def bland_altman_agreement(
         }
 
     # Compute differences
-    x = paired[method_a].values
-    y = paired[method_b].values
+    x = np.asarray(paired[method_a].to_numpy(), dtype=float)
+    y = np.asarray(paired[method_b].to_numpy(), dtype=float)
     diffs = x - y
     n = n_pairs
 
@@ -1166,6 +1483,32 @@ def bland_altman_agreement(
             "severity": "info",
             "detail": f"Technical replicates aggregated via {aggregation} before Bland–Altman.",
         })
+    if n_excluded > 0:
+        issues.append({
+            "code": ISSUE_BLAND_ALTMAN_UNPAIRED,
+            "severity": "warning",
+            "detail": (
+                f"{n_excluded} of {n_original_targets} target(s) were measured by "
+                "only one method and were excluded. Bland–Altman requires one "
+                "pair per target; the reported agreement describes the paired "
+                "subset only."
+            ),
+            "n_original_targets": n_original_targets,
+            "n_pairs": n_pairs,
+            "n_unpaired_targets": n_excluded,
+            "unpaired_targets": [str(t) for t in unpaired.index][:50],
+        })
+    if abs(pearson_r) > 0.9:
+        issues.append({
+            "code": ISSUE_CORRELATION_NOT_AGREEMENT,
+            "severity": "warning",
+            "detail": (
+                f"Pearson r = {pearson_r:.6f} is high, but correlation measures "
+                "association, not agreement. Two methods differing by a large "
+                "constant offset correlate perfectly while disagreeing badly. "
+                "Judge agreement from the bias and limits of agreement."
+            ),
+        })
 
     extreme_diffs = []
     for i, diff_val in enumerate(diffs):
@@ -1181,6 +1524,8 @@ def bland_altman_agreement(
         "method_a": method_a,
         "method_b": method_b,
         "n_pairs": n_pairs,
+        "n_original_targets": n_original_targets,
+        "n_unpaired_targets": n_excluded,
         "n_excluded": n_excluded,
         "excluded_targets": [str(t) for t in unpaired.index] if n_excluded > 0 else [],
         "mean_difference": round(mean_diff, 8),
@@ -1236,7 +1581,9 @@ def recommend_reproducibility_method(
     method_column: str | None = None,
     measurement: str | None = None,
     instrument: str | None = None,
+    session: str | None = None,
     independence_status: str = "assumed",
+    status_column: str | None = None,
 ) -> dict[str, Any]:
     """Deterministic reproducibility method recommendation.
 
@@ -1272,7 +1619,9 @@ def recommend_reproducibility_method(
         response=response,
         method_column=method_column,
         instrument=instrument,
+        session=session,
         independence_status=independence_status,
+        status_column=status_column,
     )
 
     if "error" in structure:
@@ -1286,7 +1635,7 @@ def recommend_reproducibility_method(
     balanced = structure["balanced"]
     complete = structure["complete"]
     n_methods = len(structure.get("methods", []))
-    n_instruments = len(structure.get("instruments", []))
+    exclusion_provenance = structure.get("exclusion_provenance", {})
 
     candidate_methods: list[dict[str, Any]] = []
     blocked_methods: list[dict[str, Any]] = []
@@ -1402,4 +1751,5 @@ def recommend_reproducibility_method(
         "reasoning_codes": reasoning_codes,
         "warnings": warnings_list,
         "independence_status": independence_status,
+        "exclusion_provenance": exclusion_provenance,
     })

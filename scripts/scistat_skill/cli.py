@@ -150,6 +150,8 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--acceptable-lower", type=float, default=None, help="User-defined acceptable lower bound (Bland-Altman)")
     sp.add_argument("--acceptable-upper", type=float, default=None, help="User-defined acceptable upper bound (Bland-Altman)")
     sp.add_argument("--measurement", default=None, help="Column identifying individual measurement replicates")
+    sp.add_argument("--session", default=None, help="Session / day column")
+    sp.add_argument("--repro-status-column", default=None, dest="repro_status_column", help="Synthesis status column for failed-synthesis provenance")
     sp.add_argument("--independence-status", default="assumed", choices=["confirmed", "assumed", "needs_confirmation"])
 
     sp = sub.add_parser("hierarchy")
@@ -353,17 +355,22 @@ def _handle_repeated(args) -> dict:
 def _handle_reproducibility(args) -> dict:
     """Route reproducibility command to inspection, recommendation, or analysis."""
     df = load_table(args.file, getattr(args, "sheet", None))
+    repro_status = getattr(args, "repro_status_column", None)
+    session = getattr(args, "session", None)
 
     if args.method == "inspect":
         return inspect_reproducibility_structure(
             df,
             experimental_unit=args.experimental_unit,
             target=args.target,
+            measurement=args.measurement,
             response=args.response,
             method_column=args.method_column,
             instrument=args.instrument,
             operator=args.operator,
+            session=session,
             independence_status=args.independence_status,
+            status_column=repro_status,
         )
 
     if args.method == "recommend":
@@ -375,7 +382,9 @@ def _handle_reproducibility(args) -> dict:
             method_column=args.method_column,
             measurement=args.measurement,
             instrument=args.instrument,
+            session=session,
             independence_status=args.independence_status,
+            status_column=repro_status,
         )
 
     if args.method == "variance_decomposition":
@@ -385,6 +394,7 @@ def _handle_reproducibility(args) -> dict:
             response=args.response,
             independence_status=args.independence_status,
             scale_type=args.scale_type,
+            status_column=repro_status,
         )
 
     if args.method == "vc_icc":
@@ -417,6 +427,7 @@ def _handle_reproducibility(args) -> dict:
             response=args.response,
             scale_type=args.scale_type,
             overall=True,
+            status_column=repro_status,
         )
 
     if args.method == "bland_altman":

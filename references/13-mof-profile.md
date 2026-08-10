@@ -425,3 +425,6 @@ instrument differences fall. Report bias + LoA with CIs, not just Pearson r.
 - Never classify BET reproducibility as "poor/good" from ICC thresholds alone
 - Pearson r between instruments measures association, not agreement — always supplement with Bland–Altman
 - Missing measurements must be reported; do not silently apply listwise deletion without documenting excluded targets
+- Two BET runs on the same sample by the same instrument are **replicates in one target × rater cell**, not two raters. Classical ICC blocks with `UNBALANCED_OR_DUPLICATED_TARGET_RATER_MEASUREMENTS` rather than averaging them; aggregate explicitly or model them with variance components
+- A failed synthesis is not a missing BET value. Pass `--repro-status-column` so `FAILED` / `NO_PRODUCT` / `AMORPHOUS` / `WRONG_PHASE` batches appear in `exclusion_provenance`; reported reproducibility is then explicitly conditional on successful syntheses, with the original batch count retained
+- Two independent BET runs can legitimately return the same number — duplicate records are detected from identity columns (batch, measurement id), never from equal response values
