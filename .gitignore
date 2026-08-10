@@ -10,9 +10,14 @@ build/
 .venv/
 venv/
 env/
+.release-venv/
 
 # pytest
 .pytest_cache/
+
+# Environment/secret files (never commit real values)
+.env
+.env.*
 
 # Matplotlib/plot outputs (keep expected JSON golden outputs)
 *.png
