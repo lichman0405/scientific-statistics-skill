@@ -47,3 +47,37 @@ def test_multi_rejects_two_groups():
     df = pd.DataFrame({"g": ["A", "A", "B", "B"], "y": [1,2,3,4]})
     with pytest.raises(ValueError):
         compare_multiple(df, "y", "g", "welch_anova")
+
+
+def test_classical_anova_compatible_with_scipy_1_15_f_oneway(monkeypatch):
+    """Classical ANOVA must not require the SciPy >= 1.16 equal_var keyword.
+
+    Python 3.10 resolves the declared contract (scipy>=1.15) to SciPy
+    1.15.x, whose scipy.stats.f_oneway does not accept equal_var.
+    Simulate that signature and require the classical ANOVA path to
+    succeed with identical numbers to the plain equal-variance call.
+    """
+    df = pd.DataFrame({
+        "g": ["A"] * 3 + ["B"] * 3 + ["C"] * 3,
+        "y": [1, 2, 3, 5, 6, 7, 10, 11, 14],
+    })
+    original = stats.f_oneway
+
+    def f_oneway_scipy_1_15(*args, **kwargs):
+        # SciPy 1.15 behavior: no equal_var keyword accepted.
+        if "equal_var" in kwargs:
+            raise TypeError("f_oneway() got an unexpected keyword argument 'equal_var'")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(stats, "f_oneway", f_oneway_scipy_1_15)
+
+    out = compare_multiple(df, "y", "g", "anova")
+    assert out["analysis"] == "multiple_independent_groups"
+    assert out["method"] == "anova"
+    assert out["statistic"] > 0
+    assert out["p_value"] < 0.05
+    assert out["effect"]["name"] == "eta_squared"
+    # Numbers must equal the plain equal-variance f_oneway reference.
+    ref = original(df["y"].loc[df["g"] == "A"], df["y"].loc[df["g"] == "B"], df["y"].loc[df["g"] == "C"])
+    assert out["statistic"] == pytest.approx(float(ref.statistic), rel=1e-9)
+    assert out["p_value"] == pytest.approx(float(ref.pvalue), rel=1e-9)

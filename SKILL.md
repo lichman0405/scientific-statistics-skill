@@ -24,7 +24,7 @@ Read [references/00-principles.md](references/00-principles.md) and [references/
 
 ## v0.2 scope
 
-Supported deterministic calculations (v0.1 core plus v0.2 layers):
+Supported deterministic calculations:
 
 - dataset inspection and quality flags;
 - experimental hierarchy validation (hierarchy module) — experimental units, technical replicates, repeated measures, independence status;
@@ -85,7 +85,7 @@ For data conventions, read [references/02-data-contract.md](references/02-data-c
 
 Before any p-value, determine what one independent observation represents.
 
-**v0.2 hierarchy module** — Run the deterministic hierarchy validator first:
+**Hierarchy module** — Run the deterministic hierarchy validator first:
 
 ```bash
 python scripts/scistat.py hierarchy DATA_FILE --output hierarchy.json
@@ -118,7 +118,7 @@ If unclear, ask questions such as:
 
 Do not proceed with inferential statistics until the answer is sufficiently clear.
 
-### Step 2b — Diagnose batch / treatment confounding (v0.2)
+### Step 2b — Diagnose batch / treatment confounding
 
 After resolving the experimental unit, check whether the treatment effect
 can be distinguished from batch effects:
@@ -159,13 +159,13 @@ python scripts/scistat.py batch-check data.csv \
 ```
 
 **Diagnostic vs model observation tables**: The diagnostic experimental-unit
-table is for confounding detection only. For Phase 3+ mixed-effects fitting,
-use `build_model_observation_table()` which preserves all observation rows
-with experimental-unit grouping intact.
+table is for confounding detection only. For mixed-effects fitting, use
+`build_model_observation_table()` which preserves all observation rows with
+experimental-unit grouping intact.
 
 ### Step 3 — State the scientific question
 
-Map the request to one of the v0.1 question types:
+Map the request to one of the supported question types:
 
 - describe a variable or group;
 - compare two independent groups;
@@ -197,11 +197,11 @@ Use [schemas/analysis-plan.schema.json](schemas/analysis-plan.schema.json) when 
 Examples:
 
 ```bash
-# Hierarchy validation (v0.2)
+# Hierarchy validation
 python scripts/scistat.py hierarchy data.csv --output hierarchy.json
 python scripts/scistat.py hierarchy data.csv --synthesis-column synth_id --time-column day --cycle-column adsorption_cycle
 
-# Batch / treatment confounding diagnostics (v0.2)
+# Batch / treatment confounding diagnostics
 python scripts/scistat.py batch-check data.csv --treatment treatment --batch batch_id --synthesis synthesis_id
 python scripts/scistat.py batch-check data.csv --treatment treatment --synthesis synthesis_id --operator operator --instrument instrument
 python scripts/scistat.py batch-check data.csv --factor temperature --nuisance reagent_lot
@@ -243,7 +243,7 @@ Read [references/04-data-quality.md](references/04-data-quality.md) and method-s
 
 ### Step 7 — Visualize raw observations
 
-Prefer plots that expose raw measurements. In v0.1:
+Prefer plots that expose raw measurements:
 
 ```bash
 python scripts/scistat.py plot-group data.csv --response BET --group treatment --output bet_groups.png
@@ -269,7 +269,7 @@ Every inferential report should state:
 9. practical/scientific interpretation;
 10. limitations and next statistical step.
 
-### Step 9 — Fit linear mixed-effects models (v0.2 Phase 3)
+### Step 9 — Fit linear mixed-effects models
 
 When data has a hierarchical/nested structure (multiple observations per
 experimental unit), fit a linear mixed-effects model to account for
@@ -349,19 +349,14 @@ This produces:
 9. All numerical outputs are JSON-strict: NaN and Infinity are replaced
    with `null` throughout the output contract.
 
-**Explicitly outside Phase 3**: GLMM, repeated-measures ANOVA, ICC,
-Bland-Altman, DOE, Bayesian optimization, multiple crossed random effects,
-and compound-symmetry / autoregressive covariance structures.
+**Explicitly outside scope**: GLMM and non-linear mixed models, multiple
+crossed random effects, compound-symmetry / autoregressive residual
+covariance structures, Gage R&R / full measurement-system analysis,
+multi-lab ISO reproducibility, Bayesian hierarchical reliability, CCC,
+DOE/RSM, SPC, Bayesian optimization, and repeated-measures Bland–Altman.
+See [docs/KNOWN_LIMITATIONS_V0.2.md](docs/KNOWN_LIMITATIONS_V0.2.md).
 
-### v0.2 Phase 5 additions
-
-- **Reproducibility analysis**: variance decomposition, VC-ICC, classical ICC family (all six variants), CV, Bland–Altman agreement
-- **Structure inspection**: experimental-units, targets, technical replicates, methods/instruments, balance/completeness
-- **Decision engine**: deterministic reproducibility method recommendation (REP1–REP6)
-
-**Explicitly outside Phase 5**: Gage R&R, full measurement-system analysis, multi-lab ISO reproducibility, GLMM, Bayesian hierarchical reliability, CCC, DOE, SPC, repeated-measures Bland–Altman.
-
-### Step 10 — Analyze repeated measures (v0.2 Phase 4)
+### Step 10 — Analyze repeated measures
 
 When data has repeated observations across occasions on the same experimental
 units, use the repeated-measures decision and analysis layer:
@@ -428,7 +423,7 @@ This produces:
 
 Read [references/15-repeated-measures.md](references/15-repeated-measures.md) for the full repeated-measures decision model.
 
-### Step 11 — Analyze reproducibility, reliability & agreement (v0.2 Phase 5)
+### Step 11 — Analyze reproducibility, reliability & agreement
 
 When the question is about measurement precision, rater reliability, or
 method agreement, use the reproducibility analysis layer:
@@ -500,7 +495,7 @@ Read [references/16-reproducibility-agreement.md](references/16-reproducibility-
 
 Read [references/13-mof-profile.md](references/13-mof-profile.md) whenever the experiment involves MOFs, porous materials, synthesis optimization, BET, PXRD, adsorption, SEM morphology, yield, stability, or related characterization.
 
-Hard MOF rules in v0.1:
+Hard MOF rules:
 
 - independent synthesis batch is usually the relevant replication level for synthesis claims;
 - repeated BET measurements do not create independent synthesis replicates;
@@ -515,7 +510,7 @@ Before finalizing any analysis, verify:
 
 - [ ] experimental unit is explicit;
 - [ ] technical and independent replicates are not conflated;
-- [ ] treatment × batch confounding has been diagnosed (v0.2);
+- [ ] treatment × batch confounding has been diagnosed;
 - [ ] COMPLETE_TREATMENT_BATCH_CONFOUNDING blocks treatment-effect claims;
 - [ ] single-batch design is not misreported as complete confounding;
 - [ ] missing/failed/outlier handling is disclosed;
@@ -525,21 +520,21 @@ Before finalizing any analysis, verify:
 - [ ] uncertainty is reported when implemented;
 - [ ] plots expose raw data where appropriate;
 - [ ] interpretation does not claim causality from correlation;
-- [ ] unsupported v0.1 methods were not improvised;
-- [ ] (v0.2) mixed-model pre-fit validation passes before fitting;
-- [ ] (v0.2) independence confirmed before mixed-model fitting;
-- [ ] (v0.2) failed experiments tracked, not silently deleted;
-- [ ] (v0.2) singular-fit / boundary-fit warnings reviewed.
-- [ ] (v0.2 Phase 5) ICC variant is explicitly chosen, not auto-selected
-- [ ] (v0.2 Phase 5) ICC not classified as "poor/moderate/good/excellent"
-- [ ] (v0.2 Phase 5) Bland–Altman bias and LoA reported with CIs
-- [ ] (v0.2 Phase 5) Pearson r caveat present (correlation ≠ agreement)
-- [ ] (v0.2 Phase 5) CV scale-type confirmed (ratio-scale requirement)
-- [ ] (v0.2 Phase 5) repeatability, reproducibility, reliability, agreement are distinct
-- [ ] (v0.2 Phase 5) technical replicates aggregated before Bland–Altman
-- [ ] (v0.2 Phase 5) systematic rater bias flag reviewed if present
-- [ ] (v0.2 Phase 5) duplicated target × rater cells resolved explicitly, not averaged away
-- [ ] (v0.2 Phase 5) failed-synthesis exclusion provenance reported when a status column exists
+- [ ] unsupported methods were not improvised;
+- [ ] mixed-model pre-fit validation passes before fitting;
+- [ ] independence confirmed before mixed-model fitting;
+- [ ] failed experiments tracked, not silently deleted;
+- [ ] singular-fit / boundary-fit warnings reviewed;
+- [ ] ICC variant is explicitly chosen, not auto-selected;
+- [ ] ICC not classified as "poor/moderate/good/excellent";
+- [ ] Bland–Altman bias and LoA reported with CIs;
+- [ ] Pearson r caveat present (correlation ≠ agreement);
+- [ ] CV scale-type confirmed (ratio-scale requirement);
+- [ ] repeatability, reproducibility, reliability, agreement are distinct;
+- [ ] technical replicates aggregated before Bland–Altman;
+- [ ] systematic rater bias flag reviewed if present;
+- [ ] duplicated target × rater cells resolved explicitly, not averaged away;
+- [ ] failed-synthesis exclusion provenance reported when a status column exists.
 
 ## Development and extension
 

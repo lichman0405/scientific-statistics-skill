@@ -1,62 +1,79 @@
-# Scientific Statistics Skill v0.2.0
+# Scientific Statistics Skill
 
-A portable Agent Skill for defensible statistical analysis of scientific experimental data, with a first domain profile for MOF/materials experiments.
+Portable Agent Skill + deterministic statistical runtime for defensible analysis of scientific experimental data.
 
-## What this skill is for
+> The Agent interprets experimental structure and scientific intent.
+> Python performs deterministic, validated statistical calculations.
 
-The skill is a **statistics safety layer + analysis engine**, not a
-complete statistics encyclopedia. It helps an agent:
+## Why this exists
 
-1. inspect CSV/Excel/JSON data;
-2. identify the experimental unit and pseudo-replication risk;
-3. validate the experimental hierarchy and batch/treatment confounding;
-4. select a defensible method (basic inference, mixed models, repeated
-   measures, or reproducibility/agreement analysis);
-5. run deterministic Python calculations;
-6. report effect size, uncertainty and multiplicity where supported;
-7. explain results in scientific language;
-8. refuse to improvise advanced methods that are outside scope.
+Most invalid scientific statistics do not come from bad formulas; they come from treating data as if it had a structure it does not have. This skill exists to enforce a few invariants before any number is computed:
 
-The most important invariant is: **row count is not sample size until independence is established**.
+- **Rows are not independent sample size** until independence is established.
+- **Technical replicates are not synthesis/biological replicates** — three BET measurements on one batch do not make three batches.
+- **Experimental unit first** — identify it before any inferential test.
+- **Failed experiments are never silently discarded** — exclusions are reported with provenance.
+- **Correlation is not agreement** — two instruments can correlate perfectly and disagree badly.
+- **Sophisticated models cannot rescue confounded designs** — complete treatment × batch confounding blocks causal interpretation.
 
-## First-user questions → tools
+## What it supports
 
-| "What is my experimental unit?" | `scistat hierarchy DATA.csv ...` — validates synthesis/sample/measurement nesting; technical replicates are flagged, never counted as independent syntheses. |
-|---|---|
-| "Are treatment and batch confounded?" | `scistat batch-check DATA.csv --treatment X --batch Y` — complete confounding blocks causal interpretation. |
-| "I measured the same material over time" | `scistat repeated DATA.csv --occasion time --method recommend` — paired / RM-ANOVA / Friedman / repeated LMM routing. |
-| "How much batch-to-batch variation do I have?" | `scistat reproducibility DATA.csv --method variance_decomposition` (or `mixed` for model-based estimates). |
-| "Are two instruments interchangeable?" | `scistat reproducibility DATA.csv --method bland_altman` — bias and limits of agreement, not correlation alone. |
+### Experimental structure
 
-Detailed statistics live in `references/`; the CLI contract is in
-`docs/PUBLIC_API_V0.2.md` and `docs/KNOWN_LIMITATIONS_V0.2.md`.
+- Experimental hierarchy validation (synthesis → sample → measurement → sub-observation)
+- Experimental-unit identification and pseudoreplication protection
+- Batch / treatment confounding diagnostics (blocking on complete confounding)
+- Technical-replicate detection and explicit aggregation policy
 
-## Package layout
+### Statistical analysis
 
-```text
-scientific-statistics-skill-v0.1.0/
-├── SKILL.md
-├── README.md
-├── CHANGELOG.md
-├── requirements.txt
-├── pyproject.toml
-├── references/              # statistical rules loaded on demand
-├── scripts/                 # deterministic Python calculations
-│   ├── scistat.py
-│   └── scistat_skill/
-├── schemas/                 # machine-readable plan/data contracts
-├── templates/               # report template
-├── examples/                # MOF-oriented sample datasets
-├── tests/                   # regression/unit tests
-├── docs/                    # architecture + full roadmap + handoff
-└── adapters/                # installation notes for agent environments
-```
+- Descriptive statistics, quality flags
+- Independent/paired/multi-group comparisons (Welch, Student, Mann–Whitney, paired t, Wilcoxon, ANOVA, Welch ANOVA, Kruskal–Wallis)
+- Post-hoc comparisons with multiplicity correction
+- Effect sizes and confidence intervals
+- Pearson / Spearman correlation
+- OLS regression with diagnostics
 
-## Python environment
+### Hierarchical / longitudinal
 
-Recommended: Python 3.10+.
+- Linear mixed-effects models (random intercept, random slope, nested-model comparison, convergence/singularity diagnostics)
+- Repeated-measures structure inspection and method recommendation
+- Paired occasions, one-way RM-ANOVA with sphericity diagnostics, Friedman
+- Repeated-measures LMM
+
+### Reproducibility / agreement
+
+- Variance decomposition (between/within components)
+- Variance-component ICC (VC-ICC)
+- Six classical ICC variants (McGraw & Wong 1996) with F, p, and confidence intervals
+- Coefficient of variation (CV)
+- Bland–Altman analysis with bias, limits of agreement, and CIs
+
+### Domain profile
+
+- MOF / materials experiment guardrails (BET, PXRD-pattern summaries, synthesis-batch semantics)
+
+## What it deliberately does not support
+
+- GLMM / non-linear mixed models
+- DOE / response-surface methodology
+- Bayesian optimization
+- Raw SEM segmentation
+- Raw PXRD peak fitting
+- Raw BET-isotherm fitting
+- Causal inference
+- Gage R&R / MSA
+
+See [docs/KNOWN_LIMITATIONS_V0.2.md](docs/KNOWN_LIMITATIONS_V0.2.md) for the full limitation list.
+
+## Installation
+
+From source (recommended for the portable Skill layout):
 
 ```bash
+git clone https://github.com/lichman0405/scientific-statistics-skill.git
+cd scientific-statistics-skill
+
 python -m venv .venv
 # Linux/macOS
 source .venv/bin/activate
@@ -66,22 +83,111 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Current v0.1 uses NumPy, pandas, SciPy, statsmodels, matplotlib, and openpyxl. The code avoids depending on a model-specific SDK.
-
-## Quick smoke test
+As an installed package (provides the `scistat` console command):
 
 ```bash
-python scripts/scistat.py inspect examples/mof_two_group.csv
-python scripts/scistat.py describe examples/mof_two_group.csv --columns BET --group treatment
-python scripts/scistat.py compare examples/mof_two_group.csv --response BET --group treatment --levels Treatment Control --method welch
-python scripts/scistat.py correlate examples/mof_correlation.csv --x modulator_eq --y BET --method spearman
-pytest -q
+pip install .
 ```
 
-## Important boundaries
+Both paths install the same runtime; the source checkout additionally carries `SKILL.md`, `references/`, `schemas/`, `examples/`, and `adapters/` for use as an Agent Skill.
 
-v0.1 does **not** claim to correctly analyze nested MOF characterization curves/images by treating every measurement point as independent. Dedicated mixed models, DOE/RSM, PXRD/BET curve analysis, SEM image pipelines, Bayesian optimization, and next-experiment recommendation are roadmap items.
+## Using as an Agent Skill
 
-## Handoff
+The Agent entry point is **[SKILL.md](SKILL.md)**. Install the whole repository into your agent's skill directory, then ask a statistics question about your data.
 
-A future coding agent should start with `docs/CLAUDE_CODE_HANDOFF.md`, then read `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, and the spec for the target version. Do not expand method coverage without adding statistical reference rules and tests.
+Supported agent environments (see `adapters/`):
+
+- [Claude Code](adapters/claude-code/README.md)
+- [Codex](adapters/codex/README.md)
+- [WorkBuddy / CodeBuddy](adapters/codebuddy-workbuddy/README.md)
+- [Generic agents](adapters/generic/README.md)
+
+No other platform-specific installers are claimed.
+
+## Quick example
+
+Start from the scientific question, not from a CLI incantation:
+
+> I synthesized four independent MOF batches. Each batch was measured three times by BET. Compare treatment A vs B.
+
+The Agent should:
+
+1. identify **n = 4** experimental units — not 12 measurements;
+2. classify the BET repeats as **technical replicates**, not independent syntheses;
+3. check **treatment × batch confounding** before any test;
+4. then select and run the appropriate analysis (here: a hierarchy check, batch check, then an independent-group comparison on batch-level or model-based estimates).
+
+The corresponding CLI calls look like:
+
+```bash
+# 1. Validate hierarchy: 4 experimental units, 12 technical measurements
+python scripts/scistat.py hierarchy data.csv --id measurement_id \
+  --synthesis batch_id --measurement measurement_id --response BET
+
+# 2. Check treatment/batch confounding
+python scripts/scistat.py batch-check data.csv \
+  --treatment treatment --batch batch_id --synthesis batch_id
+
+# 3. Technical-replicate handling: before any comparison, build a
+#    batch-level analysis table with one value per independent synthesis
+#    under an explicitly chosen and scientifically justified aggregation
+#    policy (e.g. the mean of the three BET measurements per batch).
+#    batch_level.csv contains one analysis value per independent synthesis
+#    after that explicitly chosen technical-replicate aggregation policy.
+#    Never run the comparison directly on the 12 technical-measurement rows.
+python scripts/scistat.py compare batch_level.csv --response BET \
+  --group treatment --levels A B --method welch
+```
+
+(Alternatively, the mixed-model route fits all 12 rows with `batch_id` as a
+random effect — the hierarchy and batch checks above still apply first.)
+
+## Architecture
+
+```text
+Agent
+  ↓
+SKILL.md
+  ↓
+references / schemas
+  ↓
+deterministic Python runtime
+  ↓
+structured JSON
+  ↓
+scientific interpretation
+```
+
+The Agent is responsible for scientific structure interpretation and method selection; the Python runtime is responsible for deterministic calculation, structural validation, and reproducible result objects with machine-readable issue codes.
+
+## Validation
+
+- v0.2.0 release validation: **500 tests**; the full suite passed twice with 0 failures
+- Release-validated on **Python 3.13.9**; package declares `>=3.10`
+- CI-verified on **Python 3.10, 3.11, 3.12, and 3.13** (GitHub Actions matrix; Python 3.10 runs on SciPy 1.15.x — the declared dependency floor)
+- Mauchly: **independently golden validated** (pingouin 0.6.1)
+- Greenhouse–Geisser: **independently golden validated** (pingouin 0.6.1)
+- Huynh–Feldt: **experimental / non-primary** (property-tested only)
+- Classical ICC (six variants): **independently golden validated** (pingouin 0.6.1)
+- Bland–Altman: **golden validated** (pingouin 0.6.1 dataset)
+- VC-ICC CI: not implemented
+
+The normal test suite does not require Pingouin (development-oracle only). See [tests/golden/README.md](tests/golden/README.md) for fixture provenance.
+
+## Documentation
+
+- [SKILL.md](SKILL.md) — Agent workflow and guardrails
+- [docs/PUBLIC_API_V0.2.md](docs/PUBLIC_API_V0.2.md) — public API inventory
+- [docs/KNOWN_LIMITATIONS_V0.2.md](docs/KNOWN_LIMITATIONS_V0.2.md) — limitation list
+- [docs/V0.2_ACCEPTANCE_MAPPING.md](docs/V0.2_ACCEPTANCE_MAPPING.md) — spec acceptance mapping
+- [references/17-issue-code-registry.md](references/17-issue-code-registry.md) — machine-readable issue codes
+- [tests/golden/README.md](tests/golden/README.md) — golden fixture provenance
+- [CHANGELOG.md](CHANGELOG.md) — release history
+
+## Version
+
+Latest tagged release: **v0.2.0**.
+
+The `main` branch may contain post-release documentation, CI, and
+maintenance changes beyond the v0.2.0 release snapshot. Development
+branches are not stable releases.

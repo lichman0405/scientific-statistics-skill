@@ -150,7 +150,11 @@ def compare_multiple(df: pd.DataFrame, response: str, group: str, method: str = 
         "levels": [str(v) for v in levels], "n": {str(l): int(len(a)) for l, a in zip(levels, arrays)},
     }
     if method == "anova":
-        res = stats.f_oneway(*arrays, equal_var=True)
+        # Classical one-way ANOVA is equal-variance ANOVA: scipy's
+        # f_oneway is equal-variance by default, so no keyword is needed.
+        # Passing equal_var=True would require SciPy >= 1.16, but the
+        # declared contract is scipy>=1.15 (Python 3.10 resolves 1.15.x).
+        res = stats.f_oneway(*arrays)
         grand = work[response].mean()
         ss_between = sum(len(a) * (np.mean(a) - grand) ** 2 for a in arrays)
         ss_total = float(((work[response] - grand) ** 2).sum())
