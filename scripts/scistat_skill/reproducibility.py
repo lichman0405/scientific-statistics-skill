@@ -946,10 +946,16 @@ def compute_icc(
         aov.loc[f"C({rater})", "df"] + aov.loc["Residual", "df"]
     )
 
-    # Compute six ICCs (McGraw & Wong 1996)
-    icc_11 = (msb - msw) / (msb + (k - 1) * msw) if msb > msw else (msb - msw) / (msb + (k - 1) * msw)  # keep raw
-    icc_a1 = (msb - mse) / (msb + (k - 1) * mse + k * (msj - mse) / n) if msb > mse else (msb - mse) / (msb + (k - 1) * mse + k * (msj - mse) / n)
-    icc_c1 = (msb - mse) / (msb + (k - 1) * mse) if msb > mse else (msb - mse) / (msb + (k - 1) * mse)
+    # Compute six ICCs (McGraw & Wong 1996).
+    #
+    # Negative estimates are legitimate when within-target variance exceeds
+    # between-target variance and are deliberately NOT clamped to [0, 1] —
+    # flooring them would misrepresent the data.
+    icc_11 = (msb - msw) / (msb + (k - 1) * msw)
+    icc_a1 = (msb - mse) / (msb + (k - 1) * mse + k * (msj - mse) / n)
+    icc_c1 = (msb - mse) / (msb + (k - 1) * mse)
+    # msb == 0 => no between-target variance; the ratio is 0/0, and the
+    # convention ICC = 0 (no reliability) is returned instead of NaN.
     icc_1k = (msb - msw) / msb if msb > 0 else 0
     icc_ak = (msb - mse) / (msb + (msj - mse) / n) if msb > 0 else 0
     icc_ck = (msb - mse) / msb if msb > 0 else 0
