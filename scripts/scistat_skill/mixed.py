@@ -415,7 +415,11 @@ def fit_mixed_model(
         formula = _build_formula(response, fixed_effects)
 
     # --- Step 3: Prepare data ---
-    fit_df = df.dropna(subset=[response] + [grouping] + fixed_effects).copy()
+    # Terms may be formula-style (C(occasion)); dropna needs raw columns.
+    fit_columns = [response, grouping]
+    for term in fixed_effects:
+        fit_columns.extend(_formula_term_columns(term))
+    fit_df = df.dropna(subset=fit_columns).copy()
 
     # --- Step 4: Check design matrix rank BEFORE fitting ---
     try:
@@ -708,8 +712,12 @@ def _check_design_matrix_rank(
 
     data_for_formula = df[[c for c in df.columns
                            if c in formula or c in fixed_effects or c == response]].copy()
-    # Ensure response is not NaN so patsy doesn't filter rows
-    data_for_formula = data_for_formula.dropna(subset=fixed_effects)
+    # Ensure predictors are not NaN so patsy doesn't filter rows.
+    # Terms may be formula-style (C(occasion)); dropna needs raw columns.
+    rank_columns = []
+    for term in fixed_effects:
+        rank_columns.extend(_formula_term_columns(term))
+    data_for_formula = data_for_formula.dropna(subset=rank_columns)
 
     if data_for_formula.empty:
         return None
@@ -1043,8 +1051,27 @@ def _validate_grouping(df: pd.DataFrame, grouping: str) -> dict[str, Any]:
     }
 
 
+def _formula_term_columns(term: str) -> list[str]:
+    """Extract the raw column names referenced by a formula term.
+
+    Fixed-effect entries are R-style terms: plain column names
+    ("occasion"), C() categorical wrappers ("C(occasion)"), and
+    interactions ("treatment:occasion", "C(treatment):C(occasion)").
+    Column-existence validation and dropna() must operate on the raw
+    columns, never on the term string itself.
+    """
+    import re
+
+    inner = re.sub(r"C\(([^)]+)\)", r"\1", term)
+    return [p.strip() for p in re.split(r"[:*]", inner) if p.strip()]
+
+
 def _validate_fixed_effects(df: pd.DataFrame, fixed_effects: list[str]) -> dict[str, Any]:
     """Validate fixed-effect columns.
+
+    Fixed-effect entries may be formula terms (``C(occasion)``,
+    ``treatment:occasion``); the underlying raw columns are resolved
+    via ``_formula_term_columns`` before existence/constant checks.
 
     Pairwise correlation (|r| > 0.95) triggers a warning but is NOT
     used to determine design-matrix rank deficiency.  The actual rank
@@ -1056,17 +1083,23 @@ def _validate_fixed_effects(df: pd.DataFrame, fixed_effects: list[str]) -> dict[
     if not fixed_effects:
         return {"valid": True, "issues": [], "fixed_effects": [], "columns": {}}
 
-    missing_cols = [c for c in fixed_effects if c not in df.columns]
+    raw_cols: list[str] = []
+    for term in fixed_effects:
+        for col in _formula_term_columns(term):
+            if col not in raw_cols:
+                raw_cols.append(col)
+
+    missing_cols = [c for c in raw_cols if c not in df.columns]
     if missing_cols:
         issues.append({
             "code": "MISSING_FIXED_EFFECT_COLUMNS",
             "severity": "blocking",
-            "message": f"Fixed-effect columns not found: {missing_cols}.",
+            "message": f"Fixed-effect columns not found: {missing_cols} (in terms {fixed_effects}).",
         })
         return {"valid": False, "issues": issues, "fixed_effects": fixed_effects}
 
     col_info: dict[str, Any] = {}
-    for col in fixed_effects:
+    for col in raw_cols:
         series = df[col]
         n_unique = series.dropna().nunique()
         n_missing = int(series.isna().sum())
@@ -1100,7 +1133,7 @@ def _validate_fixed_effects(df: pd.DataFrame, fixed_effects: list[str]) -> dict[
     # --- Pairwise correlation check (numeric only) ---
     # This is a WARNING, not a rank-deficiency check.
     numeric_cols = [
-        c for c in fixed_effects
+        c for c in raw_cols
         if pd.api.types.is_numeric_dtype(df[c].dtype) and df[c].nunique() > 1
     ]
     if len(numeric_cols) >= 2:

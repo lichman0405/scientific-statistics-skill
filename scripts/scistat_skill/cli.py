@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 
 from .batch_check import check_batch_confounding, build_model_observation_table
 from .compare import compare_multiple, compare_two_independent, compare_two_paired
@@ -457,7 +458,27 @@ def _handle_reproducibility(args) -> dict:
 
 
 def main(argv=None) -> int:
+    # Machine-readable output must be UTF-8 even on consoles with legacy
+    # encodings (e.g. Windows GBK): statistical symbols such as "²" in
+    # partial-eta² notes would otherwise raise UnicodeEncodeError on print.
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    except (AttributeError, ValueError):
+        pass  # pre-3.7 streams or redirected handles
+
     args = _parser().parse_args(argv)
+    try:
+        return _dispatch(args)
+    except ValueError as exc:
+        # User-data conditions (e.g. <3 groups for a multi-group test,
+        # non-numeric correlation input) must produce a clean machine-
+        # readable payload, not a raw traceback.
+        payload = {"error": "INVALID_INPUT", "detail": str(exc)}
+        print(emit_json(payload, getattr(args, "output", None)))
+        return 1
+
+
+def _dispatch(args) -> int:
 
     if args.command == "hierarchy":
         payload = _handle_hierarchy(args)

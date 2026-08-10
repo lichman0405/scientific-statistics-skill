@@ -391,6 +391,13 @@ def _find_inconsistent_groups(
 
     Returns (consistent_group_ids, inconsistent_group_ids).
     """
+    # A column is trivially consistent with itself: when the user declares
+    # the same column as batch AND synthesis (batch == synthesis is a
+    # legitimate design), building df[[group_col, check_col]] would create
+    # duplicate column names and crash the groupby.
+    if group_col == check_col:
+        return {str(v) for v in df[group_col].dropna().unique()}, set()
+
     # Drop rows where check_col is null — missing values are handled separately
     valid = df[[group_col, check_col]].dropna(subset=[check_col])
     if valid.empty:
