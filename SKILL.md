@@ -1,11 +1,11 @@
 ---
 name: scientific-statistics
-description: Use for statistical analysis of scientific experimental data, especially materials/MOF experiments. Inspect experimental units and pseudo-replication before inference, perform reproducible descriptive/comparison/correlation/regression analyses, report effect sizes and confidence intervals, and refuse statistically invalid shortcuts. Trigger when users provide CSV/Excel/JSON experimental data, ask which statistical test to use, ask whether groups differ, ask for correlation/regression, or need a defensible statistical report. Do not use as a substitute for domain-specific kinetic, PXRD, BET-isotherm, DOE/RSM, mixed-effects, Bayesian optimization, or image-analysis methods that are outside v0.1 scope.
+description: Use for statistical analysis of scientific experimental data, especially materials/MOF experiments. Inspect experimental units and pseudo-replication before inference, validate hierarchy and batch/treatment confounding, fit linear mixed-effects models, analyze repeated measures, and perform reproducible descriptive/comparison/correlation/regression/reliability/agreement analyses. Report effect sizes and confidence intervals, and refuse statistically invalid shortcuts. Trigger when users provide CSV/Excel/JSON experimental data, ask which statistical test to use, ask whether groups differ, ask for correlation/regression, mixed-effects modeling, repeated measures, ICC/CV/Bland-Altman, or need a defensible statistical report. Do not use as a substitute for domain-specific kinetic, PXRD, BET-isotherm, DOE/RSM, Bayesian optimization, raw image-analysis, or other methods outside v0.2 scope.
 ---
 
-# Scientific Statistics Skill v0.1
+# Scientific Statistics Skill v0.2
 
-Use this skill as a statistical copilot for experimental scientists. The primary goal of v0.1 is not maximum method coverage; it is to prevent common invalid analyses while providing a reproducible path for basic inference.
+Use this skill as a statistical copilot for experimental scientists. The primary goal is not maximum method coverage; it is to prevent common invalid analyses while providing a reproducible path for defensible inference.
 
 ## Non-negotiable principles
 
@@ -22,27 +22,32 @@ Use this skill as a statistical copilot for experimental scientists. The primary
 
 Read [references/00-principles.md](references/00-principles.md) and [references/01-experimental-unit.md](references/01-experimental-unit.md) whenever independence, replication, or data hierarchy is uncertain.
 
-## v0.1 scope
+## v0.2 scope
 
-Supported deterministic calculations:
+Supported deterministic calculations (v0.1 core plus v0.2 layers):
 
 - dataset inspection and quality flags;
+- experimental hierarchy validation (hierarchy module) — experimental units, technical replicates, repeated measures, independence status;
+- batch/treatment confounding diagnostics (batch-check) — complete-confounding blocking, identifiability, consistency within units;
 - descriptive statistics;
 - independent two-group comparison: Welch t, Student t, Mann-Whitney U;
 - paired two-group comparison: paired t, Wilcoxon signed-rank;
 - independent multi-group comparison: classical one-way ANOVA, Welch ANOVA, Kruskal-Wallis;
-- post-hoc: Tukey HSD after classical ANOVA; pairwise Welch or Mann-Whitney with multiplicity correction for other v0.1 paths;
+- post-hoc: Tukey HSD after classical ANOVA; pairwise Welch or Mann-Whitney with multiplicity correction;
 - Pearson and Spearman correlation;
 - ordinary least-squares regression with basic residual/influence diagnostics;
+- linear mixed-effects models (random intercept, random slope, nested fixed-effect comparison via ML LRT, convergence/singularity diagnostics);
+- repeated measures: structure inspection, paired occasions, one-way RM-ANOVA with Mauchly/GG/HF sphericity, Friedman, repeated LMM, deterministic method recommendation;
+- reproducibility / reliability / agreement: variance decomposition, VC-ICC, six classical ICC variants (McGraw & Wong 1996) with CIs, CV, Bland–Altman with CIs, deterministic method recommendation;
 - Hedges g, Cohen dz, rank-biserial effects, eta-squared/epsilon-squared where implemented;
 - mean-difference confidence intervals where implemented;
 - Holm or other statsmodels-supported p-value corrections;
 - raw-data group plots and scatter/regression-line plots.
 
-Explicitly outside v0.1:
+Explicitly outside v0.2 (see [docs/KNOWN_LIMITATIONS_V0.2.md](docs/KNOWN_LIMITATIONS_V0.2.md)):
 
 - factorial DOE and response-surface optimization;
-- mixed-effects/hierarchical modeling;
+- GLMM / non-linear mixed models / crossed random-effects frameworks;
 - multivariate PCA/PLS;
 - dedicated PXRD-pattern, BET-isotherm, SEM-image or adsorption-kinetics analysis;
 - Bayesian optimization and next-experiment recommendation;
@@ -50,12 +55,6 @@ Explicitly outside v0.1:
 - equivalence/non-inferiority;
 - SPC/Gage R&R;
 - automated causal inference.
-
-### v0.2 additions
-
-- **Phase 1**: experimental hierarchy validation (hierarchy module)
-- **Phase 2**: batch/treatment confounding diagnostics (batch-check)
-- **Phase 3**: linear mixed-effects models (random intercept, random slope, nested fixed-effect comparison via LRT)
 
 When a requested analysis is outside scope, explain the limitation and route to the roadmap rather than improvising an unvalidated method.
 

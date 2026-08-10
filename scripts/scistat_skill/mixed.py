@@ -80,7 +80,6 @@ ISSUE_CONVERGENCE = "CONVERGENCE_WARNING"
 ISSUE_SINGULARITY = "MIXED_MODEL_SINGULAR_RANDOM_EFFECTS"
 ISSUE_BOUNDARY_VARIANCE = "RANDOM_EFFECT_VARIANCE_NEAR_BOUNDARY"
 ISSUE_BOUNDARY_CORRELATION = "RANDOM_EFFECT_CORRELATION_NEAR_BOUNDARY"
-ISSUE_OPTIMIZER_FALLBACK = "OPTIMIZER_FALLBACK_OCCURRED"
 
 # ===================================================================
 # Scale-aware numerical tolerances
@@ -401,6 +400,7 @@ def fit_mixed_model(
     if not validation["valid"]:
         return _sanitize_json_value({
             "fitted": False,
+            "fit_status": "blocked",
             "validation": validation,
             "fit_meta": None,
             "fixed_effects": None,
@@ -445,6 +445,7 @@ def fit_mixed_model(
         })
         return _sanitize_json_value({
             "fitted": False,
+            "fit_status": "blocked",
             "validation": validation,
             "fit_meta": {
                 "formula": formula,
@@ -476,6 +477,7 @@ def fit_mixed_model(
     except ImportError:
         return _sanitize_json_value({
             "fitted": False,
+            "fit_status": "error",
             "validation": validation,
             "fit_meta": {"error": "statsmodels not available"},
             "fixed_effects": None,
@@ -493,6 +495,7 @@ def fit_mixed_model(
         convergence = _diagnose_convergence(None, fit_meta)
         return _sanitize_json_value({
             "fitted": False,
+            "fit_status": "error",
             "validation": validation,
             "fit_meta": fit_meta,
             "fixed_effects": None,
@@ -572,6 +575,7 @@ def summarize_mixed_model(
 
     return {
         "fitted": True,
+        "fit_status": "fitted",
         "validation": validation,
         "fit_meta": fit_meta,
         "fixed_effects": fixed_effects_output,

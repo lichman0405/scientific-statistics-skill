@@ -1,0 +1,28 @@
+# Portable Agent Skill content for the sdist.
+# The wheel ships only the scistat_skill computation package (see
+# pyproject.toml); the sdist additionally carries the full portable
+# skill payload so the release tarball is a complete skill distribution.
+
+include SKILL.md
+include README.md
+include CHANGELOG.md
+include requirements.txt
+include RELEASE_MANIFEST.md
+include pyproject.toml
+include scripts/scistat.py
+
+recursive-include references *.md
+recursive-include schemas *.json
+recursive-include templates *
+recursive-include examples *
+recursive-include adapters *.md
+recursive-include docs *.md
+recursive-include scripts/dev *.py
+
+# Tests are part of the source distribution (they document and verify
+# the release); development virtualenvs and caches are not.
+recursive-include tests *.py
+exclude .venv
+exclude .oracle-venv
+exclude .release-venv
+global-exclude __pycache__ *.pyc

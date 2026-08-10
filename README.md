@@ -2,19 +2,34 @@
 
 A portable Agent Skill for defensible statistical analysis of scientific experimental data, with a first domain profile for MOF/materials experiments.
 
-## What v0.1 is for
+## What this skill is for
 
-v0.1 is deliberately a **statistics safety layer + basic analysis engine**, not a complete statistics encyclopedia. It helps an agent:
+The skill is a **statistics safety layer + analysis engine**, not a
+complete statistics encyclopedia. It helps an agent:
 
 1. inspect CSV/Excel/JSON data;
 2. identify the experimental unit and pseudo-replication risk;
-3. select a defensible basic method;
-4. run deterministic Python calculations;
-5. report effect size, uncertainty and multiplicity where supported;
-6. explain results in scientific language;
-7. refuse to improvise advanced methods that belong to later versions.
+3. validate the experimental hierarchy and batch/treatment confounding;
+4. select a defensible method (basic inference, mixed models, repeated
+   measures, or reproducibility/agreement analysis);
+5. run deterministic Python calculations;
+6. report effect size, uncertainty and multiplicity where supported;
+7. explain results in scientific language;
+8. refuse to improvise advanced methods that are outside scope.
 
 The most important invariant is: **row count is not sample size until independence is established**.
+
+## First-user questions → tools
+
+| "What is my experimental unit?" | `scistat hierarchy DATA.csv ...` — validates synthesis/sample/measurement nesting; technical replicates are flagged, never counted as independent syntheses. |
+|---|---|
+| "Are treatment and batch confounded?" | `scistat batch-check DATA.csv --treatment X --batch Y` — complete confounding blocks causal interpretation. |
+| "I measured the same material over time" | `scistat repeated DATA.csv --occasion time --method recommend` — paired / RM-ANOVA / Friedman / repeated LMM routing. |
+| "How much batch-to-batch variation do I have?" | `scistat reproducibility DATA.csv --method variance_decomposition` (or `mixed` for model-based estimates). |
+| "Are two instruments interchangeable?" | `scistat reproducibility DATA.csv --method bland_altman` — bias and limits of agreement, not correlation alone. |
+
+Detailed statistics live in `references/`; the CLI contract is in
+`docs/PUBLIC_API_V0.2.md` and `docs/KNOWN_LIMITATIONS_V0.2.md`.
 
 ## Package layout
 

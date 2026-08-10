@@ -22,8 +22,15 @@ dev = ["pytest>=8,<10"]
 [project.scripts]
 scistat = "scistat_skill.cli:main"
 
+[tool.setuptools]
+# Only the computation package ships in the wheel. In particular the
+# development-only oracle generator (scripts/dev/generate_phase5_golden.py,
+# which imports pingouin) must never be packaged.
+py-modules = []
+
 [tool.setuptools.packages.find]
 where = ["scripts"]
+include = ["scistat_skill*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["scripts"]

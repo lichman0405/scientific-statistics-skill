@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.internal/scientific-statistics/materials-data-contract-v0.1.schema.json",
   "title": "Materials Experiment Row Contract v0.1",
   "description": "Optional metadata convention; not all fields are required for every experiment.",
   "type": "object",

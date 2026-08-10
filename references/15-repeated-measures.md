@@ -112,10 +112,11 @@ validation has been performed against mathematical properties:
 
 **Golden-test validation**: Mauchly's W, χ², p, and Greenhouse-Geisser ε have
 been independently cross-validated against pingouin 0.6.1 across three datasets
-(S-RM1 spherical, S-RM2 non-spherical, S-RM3 approximately spherical). All
-values match to ≥7 decimal places. Huynh-Feldt ε is provided by our
+(S-RM1 spherical, S-RM2 non-spherical, S-RM3 approximately spherical), asserted
+at relative tolerance 1e-6 (`pytest.approx(rel=1e-6)` in
+`TestSphericityGoldenValidation`). Huynh-Feldt ε is provided by our
 implementation; pingouin does not compute HF ε, so HF has not been
-independently cross-validated.
+independently cross-validated (see `docs/KNOWN_LIMITATIONS_V0.2.md`).
 
 ### Effect size
 
