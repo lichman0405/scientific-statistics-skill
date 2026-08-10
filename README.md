@@ -120,18 +120,27 @@ The Agent should:
 The corresponding CLI calls look like:
 
 ```bash
-# Validate hierarchy: 4 experimental units, 12 technical measurements
+# 1. Validate hierarchy: 4 experimental units, 12 technical measurements
 python scripts/scistat.py hierarchy data.csv --id measurement_id \
   --synthesis batch_id --measurement measurement_id --response BET
 
-# Check treatment/batch confounding
+# 2. Check treatment/batch confounding
 python scripts/scistat.py batch-check data.csv \
   --treatment treatment --batch batch_id --synthesis batch_id
 
-# Compare treatments (batch-level or mixed-model route as recommended)
-python scripts/scistat.py compare data.csv --response BET \
+# 3. Technical-replicate handling: before any comparison, build a
+#    batch-level analysis table with one value per independent synthesis
+#    under an explicitly chosen and scientifically justified aggregation
+#    policy (e.g. the mean of the three BET measurements per batch).
+#    batch_level.csv contains one analysis value per independent synthesis
+#    after that explicitly chosen technical-replicate aggregation policy.
+#    Never run the comparison directly on the 12 technical-measurement rows.
+python scripts/scistat.py compare batch_level.csv --response BET \
   --group treatment --levels A B --method welch
 ```
+
+(Alternatively, the mixed-model route fits all 12 rows with `batch_id` as a
+random effect — the hierarchy and batch checks above still apply first.)
 
 ## Architecture
 
@@ -153,8 +162,9 @@ The Agent is responsible for scientific structure interpretation and method sele
 
 ## Validation
 
-- v0.2 release candidate: **500 tests**, full suite passed twice (0 failures)
-- Release-validated on **Python 3.13.9**; package declares `>=3.10` (3.10–3.12 not CI-verified as of v0.2.0)
+- v0.2.0 release validation: **500 tests**; the full suite passed twice with 0 failures
+- Release-validated on **Python 3.13.9**; package declares `>=3.10`
+- Python 3.10–3.12 are not yet verified by GitHub CI (results pending; not claimed as tested until the Actions matrix has run)
 - Mauchly: **independently golden validated** (pingouin 0.6.1)
 - Greenhouse–Geisser: **independently golden validated** (pingouin 0.6.1)
 - Huynh–Feldt: **experimental / non-primary** (property-tested only)
@@ -176,4 +186,8 @@ The normal test suite does not require Pingouin (development-oracle only). See [
 
 ## Version
 
-Current stable: **v0.2.0** (`main`, tag `v0.2.0`). Development branches are not stable releases.
+Latest tagged release: **v0.2.0**.
+
+The `main` branch may contain post-release documentation, CI, and
+maintenance changes beyond the v0.2.0 release snapshot. Development
+branches are not stable releases.
