@@ -31,8 +31,7 @@ behavior:
 3. run a sensitivity analysis with and without it;
 4. retain unless exclusion is externally or pre-specified.
 
-A `p > 0.05` outlier-screening result is likewise not evidence that the data
-are clean — it only means the flag was not triggered.
+Absence of an outlier flag is not evidence that the data are error-free.
 
 ## Failed experiments are not missing values
 
@@ -44,7 +43,9 @@ analyzable on successful samples, the resulting estimates are conditional on
 successful / measurable outcomes. Failed experiments remain part of the
 experimental universe. If treatment plausibly affects success probability,
 do not promote the conditional estimate to an unconditional treatment
-effect — report the conditionality, or model success explicitly.
+effect — report the conditionality. If inferential modeling of success
+probability is required, state that an appropriate model is needed and do
+not improvise outside the validated runtime scope.
 
 ## Small n
 
@@ -60,4 +61,4 @@ Data-quality flags that survive review constrain the claim: results are
 conditional on the retained units, the observed range, and the modeled
 strata. Do not let a "clean" screening pass upgrade the claim level — a
 clean dataset still needs the design to earn its interpretation. See
-[17-claim-calibration.md](17-claim-calibration.md) for claim-level wording.
+[18-claim-calibration.md](18-claim-calibration.md) for claim-level wording.

@@ -23,7 +23,7 @@ Use this skill as a statistical copilot for experimental scientists. The primary
 
 Read [references/00-principles.md](references/00-principles.md) and [references/01-experimental-unit.md](references/01-experimental-unit.md) whenever independence, replication, or data hierarchy is uncertain.
 
-Read [references/17-claim-calibration.md](references/17-claim-calibration.md) before writing any scientific interpretation. It defines the Claim Ladder (descriptive → inferential → adjusted → causal → validation/decision) and the hard wording rules below.
+Read [references/18-claim-calibration.md](references/18-claim-calibration.md) before writing any scientific interpretation. It defines the Claim Ladder (descriptive → inferential → adjusted → causal → validation/decision) and the hard wording rules below.
 
 ## v0.2 scope
 
@@ -273,7 +273,7 @@ Every inferential report should state:
 10. limitations and next statistical step.
 
 **Claim calibration** — before finalizing, check every major interpretation
-against [references/17-claim-calibration.md](references/17-claim-calibration.md):
+against [references/18-claim-calibration.md](references/18-claim-calibration.md):
 locate the result on the Claim Ladder (L1 descriptive → L5 validation/decision)
 and explicitly separate *what the data support* from *what the data do not
 establish*. Prohibited shortcuts:

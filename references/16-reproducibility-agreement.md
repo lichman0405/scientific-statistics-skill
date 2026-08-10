@@ -256,10 +256,14 @@ Spearman ρ between (method means) and |differences|. If |ρ| > 0.3, possible he
   predefined acceptable limits.
 - **Practical interchangeability requires an acceptance criterion.**
   Bland–Altman reports bias, LoA, CIs, and a heteroscedasticity warning, but
-  without predefined acceptable limits the statistics do not define what
-  error is experimentally acceptable. Preferred wording: "The observed
-  agreement does not support unqualified direct interchangeability."
-  Acceptance itself depends on domain tolerance.
+  without predefined acceptable limits the statistics alone do not define
+  what error is experimentally acceptable. Default wording: "Without a
+  predefined acceptable-difference criterion, practical interchangeability
+  cannot be established from the statistical agreement analysis alone." A
+  missing acceptance threshold is not itself evidence of disagreement. Only
+  when observed bias / LoA clearly indicate disagreement may the report add
+  "The current data do not support direct interchangeability"; practical
+  acceptability still depends on domain tolerance.
 - **Bland–Altman does not validate a calibration equation.** It quantifies
   agreement between paired methods; it is not a calibration-validation
   procedure.
@@ -268,7 +272,7 @@ Spearman ρ between (method means) and |differences|. If |ρ| > 0.3, possible he
   derived / exploratory / in-sample relationship — not a "validated
   calibration" or "validated conversion formula". Only independent or
   properly external validation supports those terms (see
-  [17-claim-calibration.md](17-claim-calibration.md), rule L).
+  [18-claim-calibration.md](18-claim-calibration.md), rule L).
 - **OLS method-transfer limitation.** When both measurement methods carry
   measurement error, ordinary OLS must not be presented without
   qualification as a formal method-transfer calibration. Deming and

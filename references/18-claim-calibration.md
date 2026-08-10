@@ -16,7 +16,7 @@ to climb higher.
 | **L1** | Descriptive | "In the observed data, condition A had a higher mean response." | Nothing beyond the data actually seen |
 | **L2** | Inferential difference / association | "The data support a positive difference under the fitted analysis." | Fitted model, estimate + uncertainty, valid experimental units |
 | **L3** | Adjusted / conditional inference | "After adjustment for the modeled batch strata, the estimated treatment contrast was X." | Explicit adjustment set, estimand, conditional population, aliasing check |
-| **L4** | Causal interpretation | "Treatment caused an increase." | Design with causal identification: unit independence, randomization or equivalent, no complete/partial confounding of the target contrast |
+| **L4** | Causal interpretation | "Treatment caused an increase." | Design supports causal identification: experimental-unit independence, documented treatment assignment/design provenance, identifiable target contrast, and no unresolved confounding that prevents attribution. Complete treatment–batch confounding blocks causal treatment claims. Partial confounding / imbalance does not automatically block identifiability, but requires sufficient overlap, appropriate adjustment, and explicit limitation of attribution |
 | **L5** | Strong validation / decision claims | "equivalent", "interchangeable", "validated", "generalizable", "optimal", "prospectively usable" | Dedicated evidence: predefined margins, external/independent validation, domain acceptance criteria, optimization design |
 
 Rules of thumb:
@@ -121,7 +121,10 @@ effect of one nuisance factor. Preferred: *"Stratum X differed from the
 reference stratum by an estimated Y under this parameterization."* — with the
 attribution limitation stated. This keeps the existing rule intact: complete
 treatment–batch confounding blocks treatment-effect identification; a
-complex model cannot rescue complete confounding.
+complex model cannot rescue complete confounding. A PARTIAL classification
+is a caution/adjustment condition, not an automatic declaration that the
+target contrast is unidentifiable — follow the batch-check identifiability
+result and the actual overlap/design structure.
 
 ### J. Correlation / consistency ≠ agreement
 
@@ -133,10 +136,17 @@ complex model cannot rescue complete confounding.
 ### K. Practical interchangeability requires an acceptance criterion
 
 Bland–Altman may report bias, LoA, CIs, and a heteroscedasticity warning.
-But without predefined acceptable limits, the statistics do not define what
-error is experimentally acceptable. Say: *"The observed agreement does not
-support unqualified direct interchangeability."* Practical acceptance
-depends on domain tolerance.
+But the statistics alone do not define what error is experimentally
+acceptable. Two-layer wording:
+
+- **No predefined acceptable-difference limits** — default to: *"Without a
+  predefined acceptable-difference criterion, practical interchangeability
+  cannot be established from the statistical agreement analysis alone."*
+  A missing acceptance threshold is not itself evidence that the
+  instruments disagree.
+- **Observed bias / LoA clearly indicate disagreement** — only then may the
+  report add: *"The current data do not support direct interchangeability."*
+  Practical acceptability still depends on domain tolerance.
 
 ### L. In-sample calibration ≠ validated calibration
 

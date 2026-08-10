@@ -17,7 +17,7 @@ Avoid:
 - causal claims from observational correlation;
 - "equivalent", "interchangeable", "validated", "generalizable",
   "optimal", "prospectively usable" without the dedicated evidence each
-  requires (see [17-claim-calibration.md](17-claim-calibration.md), L5).
+  requires (see [18-claim-calibration.md](18-claim-calibration.md), L5).
 
 ## Report chain
 
@@ -71,5 +71,5 @@ Distinguish the kind of follow-up being recommended:
 - **optimization** — an explicit design to maximize/minimize a stated
   objective (do not use for "the largest mean so far").
 
-See [17-claim-calibration.md](17-claim-calibration.md) for the Claim Ladder
+See [18-claim-calibration.md](18-claim-calibration.md) for the Claim Ladder
 and risky→preferred wording table.
