@@ -1,6 +1,6 @@
-# Scientific Statistics Skill v0.1.0
+# Scientific Statistics Skill v0.2.0
 
-A portable Agent Skill for defensible basic statistical analysis of scientific experimental data, with a first domain profile for MOF/materials experiments.
+A portable Agent Skill for defensible statistical analysis of scientific experimental data, with a first domain profile for MOF/materials experiments.
 
 ## What v0.1 is for
 

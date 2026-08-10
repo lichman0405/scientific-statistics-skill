@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased — v0.2 Phase 1 + Phase 1.1 + Phase 2 + Phase 2.1 + Phase 3 + Phase 3.1 + Phase 3.2 + Phase 4 + Phase 4.1 + Phase 5 + Phase 5.1
+## 0.2.0 — Release
+
+- Full v0.2 feature set: experimental hierarchy validation, batch/confounding diagnostics, linear mixed-effects models with unit-invariant random-effects diagnostics, repeated-measures decision layer (paired / Wilcoxon / RM-ANOVA / Friedman / repeated LMM), sphericity corrections (Mauchly / Greenhouse–Geisser / Huynh–Feldt), and reproducibility / reliability / agreement analysis (variance decomposition, VC-ICC, six classical ICC variants, CV, Bland–Altman).
+- MOF/materials domain guardrails extended across all phases (REP-MOF1–5, M-LMM1–5, B-MOF scenarios).
+- Package version normalized to `0.2.0` (`pyproject.toml`, `scripts/scistat_skill/__init__.py::__version__`).
 
 ### Phase 5.1 — Reproducibility Acceptance Corrections
 
@@ -136,8 +140,6 @@
 - Added 44 mixed-effects tests covering MOF scenarios M-LMM1-5, parameter recovery (random intercept 3× + random slope), failure modes L1-L10, ML/REML tests R1-R4, optimizer/convergence diagnostics, collinearity detection, nested model comparison, CLI integration, boundary cases.
 - Updated reference docs: SKILL.md (Step 9 + completion checks), CHANGELOG.md (this entry), 14-safety-guardrails.md (guardrails #24-#30).
 - All 163 tests (17 v0.1 + 42 hierarchy + 60 batch-check + 44 mixed) passing.
-
-## Unreleased — v0.2 Phase 1 + Phase 1.1 + Phase 2 + Phase 2.1
 
 ### Phase 1 — Experimental Hierarchy
 

@@ -1,4 +1,9 @@
-# Release Manifest — v0.1.0
+# Release Manifest — v0.1.0 (historical)
+
+This file records the verification performed for the v0.1.0 baseline
+release. It is intentionally preserved as history. The v0.2.0 release
+candidate verification is reported in the v0.2.0 Release Candidate
+Report (see the release/hardening handoff).
 
 ## Verified
 
