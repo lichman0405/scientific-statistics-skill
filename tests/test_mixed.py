@@ -17,6 +17,7 @@ import pandas as pd
 import pytest
 
 from scistat_skill.batch_check import build_model_observation_table
+from scistat_skill.cli import main
 from scistat_skill.mixed import (
     FIT_CONVERGED,
     ISSUE_RANK_DEFICIENT,
@@ -1457,3 +1458,619 @@ class TestSmallGroupWarning:
                 msg = issue["message"].lower()
                 assert "invalid" not in msg
                 assert "conservative heuristic" in issue["message"] or "unstable" in issue["message"]
+
+
+# ===================================================================
+# F1 — Formula-based nested model comparison (P1-2 regression hardening)
+# ===================================================================
+
+
+def _make_longitudinal_interaction_data(seed=11) -> pd.DataFrame:
+    """10 samples x 3 time points; treatment assigned between samples;
+    true treatment-by-time interaction present."""
+    rng = np.random.RandomState(seed)
+    rows = []
+    for s in range(10):
+        trt = "Control" if s % 2 == 0 else "Treatment"
+        b0 = rng.normal(0, 1.5)
+        for t in (0.0, 1.0, 7.0):
+            rows.append({
+                "sample_id": f"S{s}",
+                "treatment": trt,
+                "time": t,
+                "response": (
+                    10.0 + b0 + 1.0 * t
+                    + 2.5 * (trt == "Treatment") * t + rng.normal(0, 1.0)
+                ),
+            })
+    return pd.DataFrame(rows)
+
+
+def _make_nested_unit_data(n_synth=4, n_samples_per=2, seed=7) -> pd.DataFrame:
+    """4 synthesis batches x 2 samples x 2 technical repeats; treatment
+    assigned at synthesis level."""
+    rng = np.random.RandomState(seed)
+    rows = []
+    for s in range(n_synth):
+        for smp in range(n_samples_per):
+            for _ in range(2):
+                trt = "A" if s % 2 == 0 else "B"
+                rows.append({
+                    "synthesis_id": f"Syn{s}",
+                    "sample_id": f"Syn{s}-S{smp}",
+                    "treatment": trt,
+                    "BET": 10.0 + (trt == "B") * 3.0 + rng.normal(0, 1.0),
+                })
+    return pd.DataFrame(rows)
+
+
+def test_f1_formula_interaction_nested_comparison():
+    """full: response ~ treatment * time; reduced: response ~ treatment + time.
+    Must succeed with df_difference == 1, LR == 2*(LL_full-LL_reduced),
+    finite p-value, ML (not REML), same random structure."""
+    df = _make_longitudinal_interaction_data()
+    full = "response ~ treatment * time"
+    reduced = "response ~ treatment + time"
+    comp = compare_nested_fixed_effect_models(
+        df, response="response",
+        fixed_effects_full=["treatment", "time"],
+        fixed_effects_reduced=["treatment", "time"],
+        random_effects=["1"], grouping="sample_id",
+        formula_full=full, formula_reduced=reduced,
+    )
+    assert comp["comparison_valid"]
+    assert comp["lr_df"] == 1
+    ll_full = comp["full_model"]["fit_summary"]["log_likelihood"]
+    ll_reduced = comp["reduced_model"]["fit_summary"]["log_likelihood"]
+    assert comp["lr_statistic"] == pytest.approx(2 * (ll_full - ll_reduced), abs=1e-6)
+    assert comp["lr_pvalue"] is not None
+    assert math.isfinite(comp["lr_pvalue"])
+    # REML must never be used for fixed-effect LRT
+    assert comp["full_model"]["fit_summary"]["likelihood_method"] == "ML"
+    assert comp["reduced_model"]["fit_summary"]["likelihood_method"] == "ML"
+    # Both models use the exact formulas requested
+    assert comp["full_model"]["fit_meta"]["formula"] == full
+    assert comp["reduced_model"]["fit_meta"]["formula"] == reduced
+    # Strict JSON — no NaN / Infinity anywhere
+    json.dumps(comp, allow_nan=False)
+
+
+def test_f1_formula_compare_non_nested_blocks():
+    """Non-nested formulas must block with MODELS_NOT_NESTED, not fit."""
+    df = _make_longitudinal_interaction_data()
+    comp = compare_nested_fixed_effect_models(
+        df, response="response",
+        fixed_effects_full=["treatment"],
+        fixed_effects_reduced=["time"],
+        random_effects=["1"], grouping="sample_id",
+        formula_full="response ~ treatment",
+        formula_reduced="response ~ time",
+    )
+    assert not comp["comparison_valid"]
+    assert "MODELS_NOT_NESTED" in {i["code"] for i in comp["issues"]}
+    assert comp["lr_statistic"] is None
+
+
+def test_cli_mixed_formula_compare(tmp_path):
+    """CLI: mixed --formula ... --reduced-formula ... --compare."""
+    df = _make_longitudinal_interaction_data()
+    path = tmp_path / "long.csv"
+    df.to_csv(path, index=False)
+    out = tmp_path / "comp.json"
+    rc = main([
+        "mixed", str(path),
+        "--response", "response",
+        "--formula", "response ~ treatment * time",
+        "--reduced-formula", "response ~ treatment + time",
+        "--random-effects", "1",
+        "--grouping", "sample_id",
+        "--compare",
+        "--output", str(out),
+    ])
+    assert rc == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["comparison_valid"]
+    assert payload["lr_df"] == 1
+    assert payload["lr_pvalue"] is not None
+    json.dumps(payload, allow_nan=False)
+
+
+def test_cli_mixed_explicit_eu_wins_and_records_provenance(tmp_path):
+    """CLI: --experimental-unit wins over --synthesis; provenance records
+    the grouping source."""
+    df = _make_nested_unit_data()
+    path = tmp_path / "nested.csv"
+    df.to_csv(path, index=False)
+    out = tmp_path / "fit.json"
+    rc = main([
+        "mixed", str(path),
+        "--response", "BET",
+        "--fixed-effects", "treatment",
+        "--random-effects", "1",
+        "--synthesis", "synthesis_id",
+        "--experimental-unit", "sample_id",
+        "--output", str(out),
+    ])
+    assert rc == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["fitted"]
+    prov = payload["experimental_unit_provenance"]
+    assert prov["source"] == "explicit_column"
+    assert prov["experimental_unit_column"] == "sample_id"
+    assert prov["synthesis_column"] == "synthesis_id"
+
+
+def test_cli_mixed_synthesis_only_provenance(tmp_path):
+    """CLI: --synthesis alone keeps the legacy path with provenance."""
+    df = _make_nested_unit_data()
+    path = tmp_path / "nested.csv"
+    df.to_csv(path, index=False)
+    out = tmp_path / "fit2.json"
+    rc = main([
+        "mixed", str(path),
+        "--response", "BET",
+        "--fixed-effects", "treatment",
+        "--random-effects", "1",
+        "--synthesis", "synthesis_id",
+        "--output", str(out),
+    ])
+    assert rc == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["fitted"]
+    prov = payload["experimental_unit_provenance"]
+    assert prov["source"] == "synthesis_column"
+    assert prov["synthesis_column"] == "synthesis_id"
+
+
+# ===================================================================
+# F2 — Formula response / LHS consistency (independent review fix)
+# ===================================================================
+
+
+def test_f2_formula_lhs_mismatch_blocks_single_model():
+    """formula LHS != response argument must block fitting with
+    FORMULA_RESPONSE_MISMATCH."""
+    df = _make_longitudinal_interaction_data()
+    result = fit_mixed_model(
+        df, response="response", fixed_effects=["treatment"],
+        random_effects=["1"], grouping="sample_id",
+        formula="yield ~ treatment",
+    )
+    assert not result["fitted"]
+    codes = {i["code"] for i in result["issues"]}
+    assert "FORMULA_RESPONSE_MISMATCH" in codes
+    msgs = " ".join(str(i.get("message", "")) for i in result["issues"])
+    assert "response" in msgs
+    assert "yield" in msgs
+
+
+def test_f2_formula_lhs_mismatch_blocks_compare_full():
+    """Nested comparison with a mismatched FULL formula LHS must be
+    comparison_valid=false with FORMULA_RESPONSE_MISMATCH."""
+    df = _make_longitudinal_interaction_data()
+    comp = compare_nested_fixed_effect_models(
+        df, response="response",
+        fixed_effects_full=["treatment", "time"],
+        fixed_effects_reduced=["treatment", "time"],
+        random_effects=["1"], grouping="sample_id",
+        formula_full="yield ~ treatment * time",
+        formula_reduced="response ~ treatment + time",
+    )
+    assert not comp["comparison_valid"]
+    codes = {i["code"] for i in comp["issues"]}
+    assert "FORMULA_RESPONSE_MISMATCH" in codes
+    assert comp["lr_statistic"] is None
+    # Message lists the response argument and both formula responses
+    msgs = " ".join(str(i.get("message", "")) for i in comp["issues"])
+    assert "response argument" in msgs
+    assert "yield" in msgs
+
+
+def test_f2_formula_lhs_mismatch_blocks_compare_reduced():
+    """Nested comparison with a mismatched REDUCED formula LHS must be
+    comparison_valid=false with FORMULA_RESPONSE_MISMATCH."""
+    df = _make_longitudinal_interaction_data()
+    comp = compare_nested_fixed_effect_models(
+        df, response="response",
+        fixed_effects_full=["treatment", "time"],
+        fixed_effects_reduced=["treatment", "time"],
+        random_effects=["1"], grouping="sample_id",
+        formula_full="response ~ treatment * time",
+        formula_reduced="yield ~ treatment + time",
+    )
+    assert not comp["comparison_valid"]
+    codes = {i["code"] for i in comp["issues"]}
+    assert "FORMULA_RESPONSE_MISMATCH" in codes
+    assert comp["lr_statistic"] is None
+
+
+def test_f2_formula_lhs_consistent_single_model_still_fits():
+    """Matching LHS + response continues to fit normally."""
+    df = _make_longitudinal_interaction_data()
+    result = fit_mixed_model(
+        df, response="response", fixed_effects=["treatment", "time"],
+        random_effects=["1"], grouping="sample_id",
+        formula="response ~ treatment + time",
+    )
+    assert result["fitted"]
+    codes = {i["code"] for i in result["issues"]}
+    assert "FORMULA_RESPONSE_MISMATCH" not in codes
+
+
+# ===================================================================
+# G1 — Missing grouping column validation hardening (error-path fix)
+# ===================================================================
+
+
+def _missing_grouping_df() -> pd.DataFrame:
+    return pd.DataFrame({
+        "BET": [1000.0, 1010.0, 1100.0, 1110.0],
+        "treatment": ["C", "C", "T", "T"],
+    })
+
+
+def test_g1_validate_missing_grouping_column():
+    """Missing grouping column must produce a structured blocked report,
+    not an AttributeError."""
+    df = _missing_grouping_df()
+    result = validate_mixed_model_spec(
+        df, response="BET", fixed_effects=["treatment"],
+        random_effects=["1"], grouping="sample_id",
+        independence_status="assumed",
+    )
+    assert result["valid"] is False
+    assert result["group_count"] == 0
+    assert result["group_ids"] == []
+    codes = {i["code"] for i in result["issues"]}
+    assert "SINGLE_GROUPING_LEVEL" in codes
+    assert any(i.get("severity") == "blocking" for i in result["issues"])
+    # strict JSON
+    json.dumps(result, allow_nan=False)
+
+
+def test_g1_fit_missing_grouping_column():
+    """fit_mixed_model must return fitted=false / fit_status=blocked
+    instead of raising."""
+    df = _missing_grouping_df()
+    result = fit_mixed_model(
+        df, response="BET", fixed_effects=["treatment"],
+        random_effects=["1"], grouping="sample_id",
+    )
+    assert result["fitted"] is False
+    assert result["fit_status"] == "blocked"
+    assert result["validation"]["group_count"] == 0
+    assert result["validation"]["group_ids"] == []
+    json.dumps(result, allow_nan=False)
+
+
+def test_g1_early_gate_missing_grouping():
+    """Independence gate fires BEFORE the grouping gate — the report must
+    still be constructed safely with the missing grouping column
+    (_build_validation_report must be defensive, not rely on call order)."""
+    df = _missing_grouping_df()
+    result = validate_mixed_model_spec(
+        df, response="BET", fixed_effects=["treatment"],
+        random_effects=["1"], grouping="sample_id",
+        independence_status="needs_confirmation",
+    )
+    assert result["valid"] is False
+    assert result["group_count"] == 0
+    assert result["group_ids"] == []
+    codes = {i["code"] for i in result["issues"]}
+    assert "NEEDS_INDEPENDENCE_CONFIRMATION" in codes
+    json.dumps(result, allow_nan=False)
+
+
+def test_g1_existing_grouping_behavior_preserved():
+    """A present grouping column keeps its public output semantics."""
+    df = _make_random_intercept_data(n_groups=10, n_per_group=5, seed=42)
+    result = validate_mixed_model_spec(
+        df, response="BET", fixed_effects=["treatment"],
+        random_effects=["1"], grouping="experimental_unit_id",
+        independence_status="assumed",
+    )
+    assert result["valid"] is True
+    assert result["group_count"] == 10
+    assert result["group_ids"] == [f"G{i:03d}" for i in range(10)]
+
+
+def test_g1_all_na_grouping_column():
+    """Grouping column present but all-NA: stable empty report, no crash."""
+    df = _missing_grouping_df()
+    df["sample_id"] = [None, None, None, None]
+    result = validate_mixed_model_spec(
+        df, response="BET", fixed_effects=["treatment"],
+        random_effects=["1"], grouping="sample_id",
+        independence_status="assumed",
+    )
+    assert result["group_count"] == 0
+    assert result["group_ids"] == []
+    json.dumps(result, allow_nan=False)
+
+
+def test_g1_mixed_type_group_ids_stable():
+    """Mixed int/string group ids must sort deterministically without
+    TypeError and stay JSON-safe."""
+    df = pd.DataFrame({
+        "sample_id": [1, 2, "A", "B"],
+        "BET": [1.0, 2.0, 3.0, 4.0],
+        "treatment": ["C", "C", "T", "T"],
+    })
+    result = validate_mixed_model_spec(
+        df, response="BET", fixed_effects=["treatment"],
+        random_effects=["1"], grouping="sample_id",
+        independence_status="assumed",
+    )
+    assert result["group_count"] == 4
+    assert result["group_ids"] == [1, 2, "A", "B"]  # numeric block first, then strings
+    json.dumps(result, allow_nan=False)
+
+
+# ===================================================================
+# G2 — Review fixes: explicit EU missing, compare None spec,
+#      formula compare missing columns, formula-only validation
+# ===================================================================
+
+
+def _bettable_longitudinal_data() -> pd.DataFrame:
+    """Longitudinal fixture with the response column named BET (matches
+    formula LHS "BET ~ ...")."""
+    return _make_longitudinal_interaction_data().rename(columns={"response": "BET"})
+
+
+def test_cli_mixed_explicit_eu_missing_blocks_no_fallback(tmp_path):
+    """--experimental-unit with a nonexistent column: block, no synthesis
+    fallback, no fake provenance."""
+    df = _make_nested_unit_data()
+    path = tmp_path / "nested.csv"
+    df.to_csv(path, index=False)
+    out = tmp_path / "fit.json"
+    rc = main([
+        "mixed", str(path),
+        "--response", "BET",
+        "--fixed-effects", "treatment",
+        "--random-effects", "1",
+        "--synthesis", "synthesis_id",
+        "--experimental-unit", "sampl_id",  # typo
+        "--output", str(out),
+    ])
+    assert rc == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["fit_status"] == "blocked"
+    codes = {i["code"] for i in payload["issues"]}
+    assert "EXPERIMENTAL_UNIT_COLUMN_NOT_FOUND" in codes
+    assert "experimental_unit_provenance" not in payload
+    json.dumps(payload, allow_nan=False)
+
+
+def test_cli_mixed_explicit_eu_missing_no_synthesis_blocks(tmp_path):
+    """Missing explicit EU column without --synthesis: still blocked, no
+    row pseudo-units."""
+    df = _make_nested_unit_data()
+    path = tmp_path / "nested.csv"
+    df.to_csv(path, index=False)
+    out = tmp_path / "fit2.json"
+    rc = main([
+        "mixed", str(path),
+        "--response", "BET",
+        "--fixed-effects", "treatment",
+        "--random-effects", "1",
+        "--experimental-unit", "sampl_id",
+        "--output", str(out),
+    ])
+    assert rc == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["fit_status"] == "blocked"
+    codes = {i["code"] for i in payload["issues"]}
+    assert "EXPERIMENTAL_UNIT_COLUMN_NOT_FOUND" in codes
+
+
+def test_g2_cli_compare_missing_full_fixed_effects_structured(tmp_path):
+    """list-based --compare without --fixed-effects: clean structured
+    error, never a Python TypeError."""
+    df = _make_nested_unit_data()
+    path = tmp_path / "nested.csv"
+    df.to_csv(path, index=False)
+    out = tmp_path / "comp.json"
+    rc = main([
+        "mixed", str(path),
+        "--response", "BET",
+        "--random-effects", "1",
+        "--compare", "--reduced-fixed-effects", "treatment",
+        "--output", str(out),
+    ])
+    assert rc == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert "--compare with --reduced-fixed-effects requires --fixed-effects" in str(payload)
+
+
+def test_g2_compare_api_none_fixed_effects_blocks_cleanly():
+    """compare_nested_fixed_effect_models must be defensive: None fixed
+    effects lists -> structured blocked report, not TypeError."""
+    df = _make_random_intercept_data(n_groups=5, n_per_group=3, seed=42)
+    comp = compare_nested_fixed_effect_models(
+        df, response="BET",
+        fixed_effects_full=None,
+        fixed_effects_reduced=["treatment"],
+        random_effects=["1"],
+    )
+    assert not comp["comparison_valid"]
+    codes = {i["code"] for i in comp["issues"]}
+    assert "MISSING_FIXED_EFFECTS_SPEC" in codes
+    assert comp["lr_statistic"] is None
+    json.dumps(comp, allow_nan=False)
+
+
+def test_g2_formula_compare_missing_grouping_blocked():
+    """Formula comparison with a missing grouping column: structured
+    comparison_valid=false, no KeyError."""
+    df = _make_longitudinal_interaction_data()
+    comp = compare_nested_fixed_effect_models(
+        df, response="response",
+        fixed_effects_full=["treatment", "time"],
+        fixed_effects_reduced=["treatment", "time"],
+        random_effects=["1"], grouping="no_such_group",
+        formula_full="response ~ treatment * time",
+        formula_reduced="response ~ treatment + time",
+    )
+    assert not comp["comparison_valid"]
+    codes = {i["code"] for i in comp["issues"]}
+    assert "MISSING_MODEL_COLUMNS" in codes
+    assert comp["lr_statistic"] is None
+    assert comp["lr_df"] is None
+    assert comp["lr_pvalue"] is None
+    json.dumps(comp, allow_nan=False)
+
+
+def test_g2_formula_compare_missing_response_blocked():
+    df = _make_longitudinal_interaction_data()
+    comp = compare_nested_fixed_effect_models(
+        df, response="BET",
+        fixed_effects_full=["treatment", "time"],
+        fixed_effects_reduced=["treatment", "time"],
+        random_effects=["1"], grouping="sample_id",
+        formula_full="BET ~ treatment * time",
+        formula_reduced="BET ~ treatment + time",
+    )
+    assert not comp["comparison_valid"]
+    codes = {i["code"] for i in comp["issues"]}
+    assert "MISSING_MODEL_COLUMNS" in codes
+
+
+def test_g2_formula_compare_missing_predictor_full_blocked():
+    df = _make_longitudinal_interaction_data()
+    comp = compare_nested_fixed_effect_models(
+        df, response="response",
+        fixed_effects_full=["treatment", "time"],
+        fixed_effects_reduced=["treatment", "time"],
+        random_effects=["1"], grouping="sample_id",
+        formula_full="response ~ treatment * storage_day",
+        formula_reduced="response ~ treatment + time",
+    )
+    assert not comp["comparison_valid"]
+    codes = {i["code"] for i in comp["issues"]}
+    assert "MISSING_MODEL_COLUMNS" in codes
+    assert "storage_day" in str(comp["issues"])
+
+
+def test_g2_formula_compare_missing_predictor_reduced_blocked():
+    df = _make_longitudinal_interaction_data()
+    comp = compare_nested_fixed_effect_models(
+        df, response="response",
+        fixed_effects_full=["treatment", "time"],
+        fixed_effects_reduced=["treatment", "time"],
+        random_effects=["1"], grouping="sample_id",
+        formula_full="response ~ treatment + time",
+        formula_reduced="response ~ treatment * storage_day",
+    )
+    assert not comp["comparison_valid"]
+    codes = {i["code"] for i in comp["issues"]}
+    assert "MISSING_MODEL_COLUMNS" in codes
+
+
+def test_g2_formula_only_validate_missing_predictor_blocked(tmp_path):
+    """validate-only with --formula and no --fixed-effects must validate
+    the formula RHS predictors (missing predictor -> blocked)."""
+    df = _bettable_longitudinal_data()
+    path = tmp_path / "long.csv"
+    df.to_csv(path, index=False)
+    out = tmp_path / "val.json"
+    rc = main([
+        "mixed", str(path),
+        "--response", "BET",
+        "--formula", "BET ~ treatment * storage_day",
+        "--random-effects", "1",
+        "--grouping", "sample_id",
+        "--validate-only",
+        "--output", str(out),
+    ])
+    assert rc == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["valid"] is False
+    codes = {i["code"] for i in payload["issues"]}
+    assert "MISSING_FIXED_EFFECT_COLUMNS" in codes
+
+
+def test_g2_formula_only_constant_predictor_blocked(tmp_path):
+    """formula-only validation must catch constant predictors."""
+    df = _bettable_longitudinal_data()
+    df["constant_x"] = 5.0
+    path = tmp_path / "long.csv"
+    df.to_csv(path, index=False)
+    out = tmp_path / "val2.json"
+    rc = main([
+        "mixed", str(path),
+        "--response", "BET",
+        "--formula", "BET ~ treatment + constant_x",
+        "--random-effects", "1",
+        "--grouping", "sample_id",
+        "--validate-only",
+        "--output", str(out),
+    ])
+    assert rc == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["valid"] is False
+    codes = {i["code"] for i in payload["issues"]}
+    assert "CONSTANT_FIXED_EFFECT_COLUMN" in codes
+
+
+def test_g2_validate_only_formula_valid(tmp_path):
+    """validate-only with a valid formula reports valid."""
+    df = _bettable_longitudinal_data()
+    path = tmp_path / "long.csv"
+    df.to_csv(path, index=False)
+    out = tmp_path / "val3.json"
+    rc = main([
+        "mixed", str(path),
+        "--response", "BET",
+        "--formula", "BET ~ treatment",
+        "--random-effects", "1",
+        "--grouping", "sample_id",
+        "--validate-only",
+        "--output", str(out),
+    ])
+    assert rc == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["valid"] is True
+
+
+def test_g2_formula_only_fit_succeeds(tmp_path):
+    """Formula-only fit (no --fixed-effects) continues to work."""
+    df = _bettable_longitudinal_data()
+    path = tmp_path / "long.csv"
+    df.to_csv(path, index=False)
+    out = tmp_path / "fit.json"
+    rc = main([
+        "mixed", str(path),
+        "--response", "BET",
+        "--formula", "BET ~ treatment",
+        "--random-effects", "1",
+        "--grouping", "sample_id",
+        "--output", str(out),
+    ])
+    assert rc == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["fitted"] is True
+
+
+def test_g2_formula_only_fit_complete_case_matches_validation(tmp_path):
+    """Predictor NA rows are excluded from the fit consistently with the
+    validation complete-case columns."""
+    df = _bettable_longitudinal_data()
+    df.loc[2, "treatment"] = None  # one NA predictor row
+    path = tmp_path / "long.csv"
+    df.to_csv(path, index=False)
+    out = tmp_path / "fit2.json"
+    rc = main([
+        "mixed", str(path),
+        "--response", "BET",
+        "--formula", "BET ~ treatment",
+        "--random-effects", "1",
+        "--grouping", "sample_id",
+        "--output", str(out),
+    ])
+    assert rc == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["fitted"] is True
+    expected_n = len(df.dropna(subset=["BET", "sample_id", "treatment"]))
+    assert payload["fit_summary"]["n_observations"] == expected_n

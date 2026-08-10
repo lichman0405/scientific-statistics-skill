@@ -234,10 +234,17 @@ def test_b5_technical_replicate_deduplication():
 
 
 def test_b5_deduplication_with_experimental_unit_column():
-    """Explicit experimental_unit column overrides synthesis_id dedup."""
+    """Explicit experimental_unit column overrides synthesis_id dedup.
+
+    The unit assignment must be internally consistent: the previous
+    version of this fixture placed treatments A and B inside the same
+    declared unit (EU2), which is precisely the invalid-unit case that
+    now BLOCKS diagnostics instead of deduplicating to a representative
+    row.  See D1 tests for the blocking contract.
+    """
     df = pd.DataFrame({
         "experimental_unit": ["EU1", "EU1", "EU2", "EU2", "EU3"],
-        "treatment": ["A", "A", "A", "B", "B"],
+        "treatment": ["A", "A", "A", "A", "B"],
         "batch": ["B1", "B1", "B2", "B2", "B1"],
     })
     result = check_batch_confounding(
@@ -1069,6 +1076,123 @@ def test_c3_repeated_time_allowed_within_unit():
     assert result["experimental_unit_consistency"]["valid"] is True
 
 
+# ===================================================================
+# D1 — Invalid experimental-unit definition blocks confounding diagnostics
+# ===================================================================
+
+
+def _d1_data(block_first: str = "Control") -> pd.DataFrame:
+    """Synthetic data: treatment varies INSIDE the declared block unit.
+
+    Block B1 contains both Control and Treatment samples; the proposed
+    experimental unit (block) is therefore incompatible with the factor
+    assignment.
+    """
+    if block_first == "Control":
+        treatments = ["Control", "Treatment", "Control", "Treatment"]
+    else:
+        treatments = ["Treatment", "Control", "Treatment", "Control"]
+    return pd.DataFrame({
+        "block_id": ["B1", "B1", "B2", "B2"],
+        "sample_id": ["S1", "S2", "S3", "S4"],
+        "treatment": treatments,
+    })
+
+
+def test_d1_invalid_unit_blocks_confounding_diagnostics():
+    """A declared experimental unit inside which the factor varies must
+    stop batch/confounding classification: no deduplicated representative
+    row, no fake cross-tab, no COMPLETE/PARTIAL/NO_APPARENT verdict."""
+    df = _d1_data()
+    result = check_batch_confounding(
+        df,
+        treatment_column="treatment",
+        batch_column="block_id",
+        experimental_unit_column="block_id",
+    )
+    codes = _codes(result["issues"])
+    assert "INCONSISTENT_FACTOR_WITHIN_EXPERIMENTAL_UNIT" in codes
+    assert result["experimental_unit_consistency"]["valid"] is False
+    # Diagnostics must be stopped, not faked
+    assert result["diagnostic_evaluable"] is False
+    assert result["confounding_classification"] is None
+    assert result["identifiability"]["treatment_effect_identifiable"] is None
+    # No fake treatment × nuisance cross-tab
+    assert result["cross_tab"] is None
+    assert result["factor_levels"] is None
+    assert result["nuisance_levels"] is None
+    # Blocking semantics preserved
+    sev = _severities(result["issues"])
+    assert sev["INCONSISTENT_FACTOR_WITHIN_EXPERIMENTAL_UNIT"] == "blocking"
+    # Agent-facing guidance message present
+    msgs = " ".join(str(i.get("message", "")) for i in result["issues"])
+    assert "incompatible with the factor/nuisance assignment" in msgs
+    assert "may be too coarse" in msgs
+
+
+def test_d1_blocking_semantics_row_order_invariant():
+    """Swapping which treatment sits on the first row of each block must
+    not change the blocking outcome — row order can never decide results."""
+    r1 = check_batch_confounding(
+        _d1_data(block_first="Control"),
+        treatment_column="treatment",
+        batch_column="block_id",
+        experimental_unit_column="block_id",
+    )
+    r2 = check_batch_confounding(
+        _d1_data(block_first="Treatment"),
+        treatment_column="treatment",
+        batch_column="block_id",
+        experimental_unit_column="block_id",
+    )
+    assert r1["diagnostic_evaluable"] is False
+    assert r2["diagnostic_evaluable"] is False
+    assert r1["confounding_classification"] is None
+    assert r2["confounding_classification"] is None
+    assert r1["experimental_unit_consistency"] == r2["experimental_unit_consistency"]
+    assert _codes(r1["issues"]) == _codes(r2["issues"])
+
+
+def test_d1_invalid_nuisance_within_unit_blocks():
+    """Nuisance varying inside the declared unit also blocks diagnostics."""
+    df = pd.DataFrame({
+        "block_id": ["B1", "B1", "B2", "B2"],
+        "sample_id": ["S1", "S2", "S3", "S4"],
+        "treatment": ["Control", "Control", "Treatment", "Treatment"],
+        "batch": ["L1", "L2", "L3", "L3"],  # batch varies within B1
+    })
+    result = check_batch_confounding(
+        df,
+        treatment_column="treatment",
+        batch_column="batch",
+        experimental_unit_column="block_id",
+    )
+    codes = _codes(result["issues"])
+    assert "INCONSISTENT_NUISANCE_WITHIN_EXPERIMENTAL_UNIT" in codes
+    assert result["diagnostic_evaluable"] is False
+    assert result["confounding_classification"] is None
+    assert result["identifiability"]["treatment_effect_identifiable"] is None
+
+
+def test_d1_finer_unit_recovers_diagnostics():
+    """Same rows with sample_id as the experimental unit: 4 units,
+    treatment × batch overlap, contrast structurally identifiable."""
+    df = _d1_data()
+    result = check_batch_confounding(
+        df,
+        treatment_column="treatment",
+        batch_column="block_id",
+        experimental_unit_column="sample_id",
+    )
+    assert result["experimental_unit_consistency"]["valid"] is True
+    assert result["diagnostic_evaluable"] is True
+    assert result["experimental_unit_count"] == 4
+    assert result["cross_tab"] is not None
+    # Each block contains both treatments → overlap, not aliasing
+    assert result["confounding_classification"] == NO_APPARENT_CONFOUNDING
+    assert result["identifiability"]["treatment_effect_identifiable"] is True
+
+
 def test_c3_time_variation_with_explicit_obs_level():
     """Explicit observation_level_columns marks time as allowed."""
     df = pd.DataFrame({
@@ -1285,3 +1409,208 @@ def test_model_observation_table_with_explicit_eu():
     })
     model = build_model_observation_table(df, experimental_unit_column="unit")
     assert list(model["experimental_unit_id"]) == ["U1", "U1", "U2"]
+
+
+# ===================================================================
+# D2 — Column-name heuristics (P1-1 regression hardening)
+# ===================================================================
+
+
+def test_d2_synthesis_batch_column_is_batch_not_unit():
+    """Auto-detection: a column named 'synthesis_batch' must be treated as
+    batch/block-like metadata, never as the experimental unit just because
+    its name contains 'synthesis'."""
+    df = pd.DataFrame({
+        "synthesis_batch": ["B1", "B1", "B2", "B2"],
+        "sample_id": ["S1", "S2", "S3", "S4"],
+        "treatment": ["Control", "Treatment", "Control", "Treatment"],
+    })
+    result = check_batch_confounding(df, treatment_column="treatment")
+    # synthesis_batch auto-detects as the nuisance (batch), not the unit
+    assert result["nuisance_variable"] == "batch"
+    assert result["nuisance_levels"] == ["B1", "B2"]
+    assert result["experimental_unit_count"] == 4  # each sample row is a unit
+    assert result["diagnostic_evaluable"] is True
+    assert result["confounding_classification"] == NO_APPARENT_CONFOUNDING
+
+
+def test_d2_storage_day_factor_allowed_within_unit():
+    """A factor column whose name matches storage/elapsed time auto-detects
+    as observation-level: within-unit variation is legitimate, not a
+    consistency error."""
+    df = pd.DataFrame({
+        "synthesis_id": ["S1", "S1", "S2", "S2"],
+        "storage_day": [0, 1, 0, 1],
+        "batch": ["B1", "B1", "B2", "B2"],
+        "response": [1.0, 2.0, 3.0, 4.0],
+    })
+    result = check_batch_confounding(
+        df,
+        factor_column="storage_day",
+        batch_column="batch",
+        synthesis_column="synthesis_id",
+    )
+    assert result["experimental_unit_consistency"]["valid"] is True
+    assert result["diagnostic_evaluable"] is True
+
+
+def test_d2_batch_block_heuristic_candidates():
+    """The batch/block candidate lists must contain the documented names
+    and must NOT contain 'synthesis_batch' as a synthesis/unit candidate."""
+    from scistat_skill.batch_check import (
+        _BATCH_CANDIDATES,
+        _OBSERVATION_LEVEL_CANDIDATES,
+        _SYNTHESIS_CANDIDATES,
+    )
+    for name in ("synthesis_batch", "experimental_batch", "block", "block_id"):
+        assert name in _BATCH_CANDIDATES
+    assert "synthesis_batch" not in _SYNTHESIS_CANDIDATES
+    for name in ("storage_day", "storage_time", "elapsed_day", "elapsed_time"):
+        assert name in _OBSERVATION_LEVEL_CANDIDATES
+
+
+# ===================================================================
+# D3 — Operator / instrument diagnostics consistency gate
+# ===================================================================
+
+
+def _d3_operator_fixture(operator_first: bool = True) -> pd.DataFrame:
+    """Operator varies INSIDE the declared experimental unit (S1 has both
+    Alice and Bob).  Primary treatment × batch is consistent per unit."""
+    if operator_first:
+        operators = ["Alice", "Bob", "Alice", "Bob"]
+    else:
+        operators = ["Bob", "Alice", "Bob", "Alice"]
+    return pd.DataFrame({
+        "sample_id": ["S1", "S1", "S2", "S2"],
+        "treatment": ["Control", "Control", "Treatment", "Treatment"],
+        "batch": ["B1", "B1", "B1", "B1"],
+        "operator": operators,
+    })
+
+
+def test_d3_operator_varies_within_unit_blocks_nested_only():
+    """Operator varying inside the declared unit blocks the OPERATOR
+    diagnostic only — the primary treatment × batch diagnostic still runs."""
+    df = _d3_operator_fixture()
+    result = check_batch_confounding(
+        df,
+        treatment_column="treatment",
+        batch_column="batch",
+        experimental_unit_column="sample_id",
+        operator_column="operator",
+    )
+    # Primary diagnostic unaffected
+    assert result["diagnostic_evaluable"] is True
+    assert result["confounding_classification"] == SINGLE_BATCH_DESIGN
+    # Nested operator diagnostic not evaluable
+    op = result["operator_diagnostics"]
+    assert op["diagnostic_evaluable"] is False
+    assert op["confounding_classification"] is None
+    assert op["cross_tab"] is None
+    assert op["identifiability"]["treatment_effect_identifiable"] is None
+    op_codes = _codes(op["issues"])
+    assert "INCONSISTENT_NUISANCE_WITHIN_EXPERIMENTAL_UNIT" in op_codes
+    assert any(i.get("severity") == "blocking" for i in op["issues"])
+
+
+def test_d3_operator_blocking_row_order_invariant():
+    """Swapping the operator labels across rows must not change the nested
+    blocking outcome."""
+    r1 = check_batch_confounding(
+        _d3_operator_fixture(operator_first=True),
+        treatment_column="treatment", batch_column="batch",
+        experimental_unit_column="sample_id", operator_column="operator",
+    )
+    r2 = check_batch_confounding(
+        _d3_operator_fixture(operator_first=False),
+        treatment_column="treatment", batch_column="batch",
+        experimental_unit_column="sample_id", operator_column="operator",
+    )
+    assert r1["operator_diagnostics"]["diagnostic_evaluable"] is False
+    assert r2["operator_diagnostics"]["diagnostic_evaluable"] is False
+    assert _codes(r1["operator_diagnostics"]["issues"]) == _codes(r2["operator_diagnostics"]["issues"])
+
+
+def test_d3_instrument_varies_within_unit_blocks_nested_only():
+    """Instrument varying inside the declared unit blocks the INSTRUMENT
+    diagnostic only."""
+    df = pd.DataFrame({
+        "sample_id": ["S1", "S1", "S2", "S2"],
+        "treatment": ["Control", "Control", "Treatment", "Treatment"],
+        "batch": ["B1", "B1", "B1", "B1"],
+        "instrument": ["Inst1", "Inst2", "Inst1", "Inst2"],
+    })
+    result = check_batch_confounding(
+        df,
+        treatment_column="treatment",
+        batch_column="batch",
+        experimental_unit_column="sample_id",
+        instrument_column="instrument",
+    )
+    assert result["diagnostic_evaluable"] is True
+    inst = result["instrument_diagnostics"]
+    assert inst["diagnostic_evaluable"] is False
+    assert inst["confounding_classification"] is None
+    assert inst["cross_tab"] is None
+    inst_codes = _codes(inst["issues"])
+    assert "INCONSISTENT_NUISANCE_WITHIN_EXPERIMENTAL_UNIT" in inst_codes
+
+
+def test_d3_stable_operator_diagnostic_works():
+    """Operator consistent within each unit: the nested diagnostic runs
+    normally and remains evaluable."""
+    df = pd.DataFrame({
+        "sample_id": ["S1", "S1", "S2", "S2"],
+        "treatment": ["Control", "Control", "Treatment", "Treatment"],
+        "batch": ["B1", "B1", "B1", "B1"],
+        "operator": ["Alice", "Alice", "Bob", "Bob"],
+    })
+    result = check_batch_confounding(
+        df,
+        treatment_column="treatment",
+        batch_column="batch",
+        experimental_unit_column="sample_id",
+        operator_column="operator",
+    )
+    op = result["operator_diagnostics"]
+    assert op["diagnostic_evaluable"] is True
+    assert op["cross_tab"] is not None
+    assert op["confounding_classification"] is not None
+
+
+# ===================================================================
+# G2 — Explicit experimental-unit column must exist (review fix)
+# ===================================================================
+
+
+def test_g2_explicit_eu_column_missing_blocks_python_api():
+    """An explicitly declared experimental-unit column that is missing
+    must block — never fall back to synthesis or row pseudo-units."""
+    from scistat_skill.batch_check import (
+        build_model_observation_table,
+        experimental_unit_column_issue,
+    )
+
+    df = pd.DataFrame({
+        "synthesis_id": ["S1", "S1", "S2"],
+        "treatment": ["A", "A", "B"],
+    })
+    issue = experimental_unit_column_issue(df, "sampl_id")
+    assert issue is not None
+    assert issue["code"] == "EXPERIMENTAL_UNIT_COLUMN_NOT_FOUND"
+    assert issue["severity"] == "blocking"
+    # Missing explicit column + valid synthesis → still blocked, no fallback
+    with pytest.raises(ValueError):
+        build_model_observation_table(
+            df, experimental_unit_column="sampl_id", synthesis_column="synthesis_id",
+        )
+    # Missing explicit column + no synthesis → blocked, no row pseudo-units
+    with pytest.raises(ValueError):
+        build_model_observation_table(df, experimental_unit_column="sampl_id")
+    # Valid explicit column works normally
+    out = build_model_observation_table(df, experimental_unit_column="synthesis_id")
+    assert list(out["experimental_unit_id"]) == ["S1", "S1", "S2"]
+    # experimental_unit_column=None keeps the legacy synthesis fallback
+    out2 = build_model_observation_table(df, synthesis_column="synthesis_id")
+    assert list(out2["experimental_unit_id"]) == ["S1", "S1", "S2"]

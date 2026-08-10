@@ -6,9 +6,13 @@ structures: experiment -> synthesis_batch -> sample -> measurement -> sub_observ
 Two orthogonal concepts:
 1. **Observation role** — what role does this observation play?
    experimental_unit | technical_replicate | repeated_measure |
-   sub_observation | unknown
+   sub_observation | container | unknown
 2. **Independence status** — for experimental units, is scientific
    independence confirmed? confirmed | assumed | needs_confirmation
+
+`container` is an upper structural grouping (e.g. a synthesis batch under a
+sample-level experimental-unit override): NOT an independent experimental
+unit for the current claim; its independence_status should normally be null.
 
 These are separate because a synthesis_batch can BE an experimental unit
 while all its child measurements are technical_replicates.  The existence
@@ -39,6 +43,9 @@ OBSERVATION_ROLES = frozenset({
     "technical_replicate",   # repeated measurement, same unit, same conditions
     "repeated_measure",      # repeated observation across time/cycle/condition
     "sub_observation",       # nested within a measurement (e.g. SEM particle)
+    "container",             # upper structural container (e.g. synthesis batch
+                             # under a sample-level experimental-unit override);
+                             # NOT an independent unit for the current claim
     "unknown",               # role cannot be determined
 })
 
@@ -65,10 +72,19 @@ _SAMPLE_CANDIDATES = ["sample_id", "sample", "aliquot_id", "specimen_id"]
 _MEASUREMENT_CANDIDATES = [
     "measurement_id", "measurement", "meas_id", "run_id", "technical_replicate",
 ]
-_BATCH_CANDIDATES = ["batch", "batch_id", "lot", "reagent_lot", "processing_batch"]
+_BATCH_CANDIDATES = [
+    "batch", "batch_id", "lot", "reagent_lot", "processing_batch",
+    # Batch/block-like metadata.  A column named "synthesis_batch" is a
+    # container, NOT an automatic experimental unit — a name containing
+    # "synthesis" must never force the unit definition.
+    "synthesis_batch", "experimental_batch", "block", "block_id",
+]
 _OPERATOR_CANDIDATES = ["operator", "experimenter", "technician"]
 _INSTRUMENT_CANDIDATES = ["instrument", "device", "machine", "instrument_id"]
-_TIME_CANDIDATES = ["time_point", "time", "day", "hour", "cycle"]
+_TIME_CANDIDATES = [
+    "time_point", "time", "day", "hour", "cycle",
+    "storage_day", "storage_time", "elapsed_day", "elapsed_time",
+]
 
 
 def _guess_column(df: pd.DataFrame, candidates: list[str]) -> str | None:
@@ -608,11 +624,20 @@ def from_dataframe(
     status_column: str | None = None,
     # Deprecated — mapped to observation_role for backward compat
     replicate_type_column: str | None = None,
+    # Explicit experimental-unit override (v0.2 regression hardening)
+    experimental_unit_column: str | None = None,
 ) -> dict[str, Any]:
     """Build and validate a hierarchy from a flat pandas DataFrame.
 
     Column mappings default to ``None`` (auto-detection from column names).
     Pass explicit column names to override auto-detection.
+
+    ``experimental_unit_column`` explicitly declares the grouping candidate
+    for the experimental unit (e.g. ``sample_id`` when treatment is assigned
+    at sample level).  It takes precedence over the automatic MOF heuristic
+    (synthesis-batch-as-unit).  Python uses the column structurally, but
+    scientific independence remains ``assumed`` unless explicitly confirmed
+    via an observation-role/independence input — never auto-confirmed.
     """
     syn_col = synthesis_column or _guess_column(df, _SYNTHESIS_CANDIDATES)
     samp_col = sample_column or _guess_column(df, _SAMPLE_CANDIDATES)
@@ -732,7 +757,38 @@ def from_dataframe(
             if obs.get("independence_status") is None:
                 obs["independence_status"] = "assumed"
 
-    return validate(observations)
+    # Explicit experimental-unit override — wins over the automatic
+    # MOF heuristic when provided.
+    override_info: dict[str, Any] | None = None
+    if experimental_unit_column is not None:
+        observations, override_info = _apply_experimental_unit_override(
+            observations, df, experimental_unit_column, syn_col, samp_col, meas_col,
+        )
+
+    result = validate(observations)
+    if override_info is not None:
+        result["summary"]["experimental_unit_override"] = override_info
+    if experimental_unit_column is not None and override_info is None:
+        # Column could not be mapped to any hierarchy level — surface it
+        # instead of silently ignoring the override.
+        result["issues"].append({
+            "severity": "review",
+            "code": "EXPERIMENTAL_UNIT_COLUMN_UNMAPPED",
+            "message": (
+                f"experimental_unit_column '{experimental_unit_column}' "
+                f"does not map 1:1 to any hierarchy level column. "
+                f"The override was ignored and the default heuristic applied. "
+                f"Declare the column as --sample-column / --synthesis-column "
+                f"/ --measurement-column to map it explicitly."
+            ),
+        })
+        result["summary"]["experimental_unit_override"] = {
+            "explicit": True,
+            "column": experimental_unit_column,
+            "level": None,
+            "mapped": False,
+        }
+    return result
 
 
 def _read_role_column(
@@ -956,3 +1012,136 @@ def _auto_detect_roles(observations: list[dict[str, Any]]) -> None:
             continue
         if obs.get("level") == "sub_observation":
             obs["observation_role"] = "sub_observation"
+
+
+# ---------------------------------------------------------------------------
+# Explicit experimental-unit override (v0.2 regression hardening)
+# ---------------------------------------------------------------------------
+
+
+def _is_one_to_one(a: pd.Series, b: pd.Series) -> bool:
+    """True when non-null pairs of ``a``/``b`` map 1:1 in both directions."""
+    work = pd.DataFrame({"a": a, "b": b}).dropna()
+    if work.empty:
+        return False
+    return bool(
+        (work.groupby("a")["b"].nunique() == 1).all()
+        and (work.groupby("b")["a"].nunique() == 1).all()
+    )
+
+
+def _map_eu_column_to_level(
+    df: pd.DataFrame,
+    eu_col: str,
+    syn_col: str | None,
+    samp_col: str | None,
+    meas_col: str | None,
+) -> tuple[str | None, str | None]:
+    """Map an explicit experimental-unit column to a hierarchy level.
+
+    Identity mapping first (eu column IS the sample/synthesis/measurement
+    column), then a 1:1 value-equivalence fallback (e.g. a 'vial' column
+    that labels exactly the same groups as sample_id).  Returns
+    ``(level, observation_field)`` or ``(None, None)`` when unmapped.
+    """
+    if eu_col not in df.columns:
+        return None, None
+    if eu_col == samp_col:
+        return "sample", "sample_id"
+    if eu_col == syn_col:
+        return "synthesis_batch", "synthesis_id"
+    if eu_col == meas_col:
+        return "measurement", "measurement_id"
+    # Value-equivalence fallback
+    eu_series = df[eu_col]
+    if samp_col and samp_col in df.columns:
+        if _is_one_to_one(eu_series, df[samp_col]):
+            return "sample", "sample_id"
+    if syn_col and syn_col in df.columns:
+        if _is_one_to_one(eu_series, df[syn_col]):
+            return "synthesis_batch", "synthesis_id"
+    return None, None
+
+
+def _apply_experimental_unit_override(
+    observations: list[dict[str, Any]],
+    df: pd.DataFrame,
+    eu_col: str,
+    syn_col: str | None,
+    samp_col: str | None,
+    meas_col: str | None,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Apply an explicit experimental-unit column override.
+
+    The declared column identifies a grouping candidate that Python may
+    use structurally; scientific independence remains ``assumed`` (never
+    auto-confirmed).  Upper structural containers (e.g. synthesis batches)
+    are demoted to ``container`` metadata so they no longer count as
+    independent n for the current claim.
+
+    Returns ``(observations, override_info)``; ``override_info`` is None
+    when the column cannot be mapped to a hierarchy level.
+    """
+    level, field = _map_eu_column_to_level(df, eu_col, syn_col, samp_col, meas_col)
+    if level is None:
+        return observations, None
+
+    if level == "synthesis_batch":
+        # The default heuristic already treats the synthesis column as the
+        # experimental unit — record provenance, no restructure needed.
+        return observations, {
+            "explicit": True, "column": eu_col, "level": level, "mapped": True,
+        }
+
+    # Group observations by the mapped unit field (scoped ids).
+    units: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for obs in observations:
+        val = obs.get(field)
+        if val is not None:
+            units[str(val)].append(obs)
+
+    for unit_id, group in units.items():
+        candidates = [o for o in group if o.get("level") == level]
+        if not candidates:
+            # No row sits at the mapped level — synthesize one container
+            # observation so the unit exists in the hierarchy.
+            parent = next(
+                (str(o.get("observation_id")) for o in group
+                 if o.get("level") == "synthesis_batch"),
+                None,
+            )
+            first = group[0]
+            candidates = [{
+                "observation_id": f"{level}_{unit_id}",
+                "level": level,
+                "parent_id": parent,
+                "synthesis_id": first.get("synthesis_id"),
+                "sample_id": first.get("sample_id"),
+                "measurement_id": first.get("measurement_id"),
+                "observation_role": "experimental_unit",
+                "independence_status": "assumed",
+                "batch_id": None,
+                "operator": None,
+                "instrument": None,
+                "time_point": None,
+                "cycle": None,
+                "response": None,
+                "status": None,
+            }]
+            observations.append(candidates[0])
+        # One experimental unit per unique unit id — technical repeats and
+        # repeated occasions can never inflate independent n.
+        unit_obs = sorted(candidates, key=lambda o: str(o.get("observation_id")))[0]
+        unit_obs["observation_role"] = "experimental_unit"
+        unit_obs["independence_status"] = "assumed"
+
+    # Demote upper structural containers: they remain metadata for the
+    # current claim, not independent experimental units.
+    for obs in observations:
+        if obs.get("level") == "synthesis_batch" and _resolve_role(obs) == "experimental_unit":
+            obs["observation_role"] = "container"
+            obs["independence_status"] = None
+
+    return observations, {
+        "explicit": True, "column": eu_col, "level": level, "mapped": True,
+    }

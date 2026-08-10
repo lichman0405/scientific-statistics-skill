@@ -218,6 +218,10 @@ response ~ treatment * time + (1 | unit)
 - **LMM can use missing rows ≠ missingness harmless.** The MAR assumption
   and the missingness pattern still shape the estimand; report both with
   the model results.
+- **Structural grouping ≠ confirmed independence.** A finer experimental
+  unit (e.g. sample under a sample-level treatment) is a structural
+  candidate; repeated-measures analysis proceeds under `assumed`
+  independence unless provenance confirms it.
 
 ## Missing repeated observations
 
@@ -237,8 +241,9 @@ When missingness causes substantial unit loss, LMM is the preferred method.
 
 **MAR caveat**: LMM uses all available rows only under missing-at-random.
 "LMM can handle missing occasions" does not mean the missingness is
-harmless — the MAR assumption and the missingness pattern must propagate
-into the final report alongside the model results.
+harmless — the MAR assumption, the missing unit/timepoint IDs, and the
+missingness pattern must propagate into the final report alongside the
+model results, not only into intermediate JSON.
 
 ## Irregular time vs categorical representation
 

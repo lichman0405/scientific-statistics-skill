@@ -60,6 +60,48 @@ patterns (unique synthesis IDs), but it never asserts `confirmed` without
 explicit input. The `NEEDS_INDEPENDENCE_CONFIRMATION` warning is raised when
 structural identification is uncertain.
 
+### Explicit experimental-unit override (v0.2 regression hardening)
+
+When treatment is assigned below the synthesis level (e.g. sample-level
+treatment with longitudinal response), the automatic
+synthesis-batch-as-unit heuristic is wrong for that claim. Declare the
+grouping candidate explicitly:
+
+```python
+from_dataframe(
+    df,
+    synthesis_column="synthesis_batch",
+    sample_column="sample_id",
+    time_column="storage_day",
+    experimental_unit_column="sample_id",
+)
+```
+
+```bash
+scistat hierarchy data.csv \
+  --synthesis-column synthesis_batch --sample-column sample_id \
+  --time-column storage_day --experimental-unit-column sample_id
+```
+
+Semantics:
+
+- `experimental_unit_count` = number of unique declared units (4 samples),
+  NOT the number of synthesis batches and NOT the number of rows;
+- `experimental_unit_level` reflects the declared unit level (e.g. `sample`);
+- technical repeats and repeated occasions never inflate independent n;
+- synthesis batches are demoted to `container` metadata for the current
+  claim — still reported as upper-level structure, no longer counted as
+  independent n;
+- the declared column identifies a grouping candidate that Python may use
+  structurally; scientific independence remains `assumed` unless explicitly
+  confirmed by provenance — never auto-`confirmed`.
+
+**Finer observed structure ≠ confirmed independent unit.** A `sample_id`
+column that looks like the correct grouping is still only a structural
+candidate. Report independence as `assumed` unless the experimental
+provenance (e.g. separately prepared specimens, documented assignment)
+confirms it.
+
 ## Materials/MOF examples
 
 ### Valid independent replication example
@@ -176,8 +218,26 @@ Before deduplication, the module validates that unit-level variables
 - `INCONSISTENT_FACTOR_WITHIN_EXPERIMENTAL_UNIT` (blocking): factor varies within a unit
 - `INCONSISTENT_NUISANCE_WITHIN_EXPERIMENTAL_UNIT` (blocking): nuisance varies within a unit
 
-Observation-level variables (time_point, cycle, measurement_id) are
-excluded from consistency checks — they are expected to vary within units.
+Observation-level variables (time_point, cycle, measurement_id,
+storage_day/elapsed-day-like names) are excluded from consistency checks —
+they are expected to vary within units.
+
+**Blocking stops diagnostics (v0.2 regression hardening).** A blocking
+consistency issue means the proposed experimental unit is incompatible
+with the factor/nuisance assignment. The module does NOT proceed to
+deduplication and cross-tabulation: it returns
+`diagnostic_evaluable: false`, `confounding_classification: null`,
+`identifiability.treatment_effect_identifiable: null`, and no cross-tab.
+Deduplicating to a representative row would fabricate a design that does
+not exist and let row order decide the result.
+
+> The proposed experimental unit is incompatible with the factor/nuisance
+> assignment. The unit may be too coarse. Resolve the scientific
+> experimental unit before interpreting confounding.
+
+The Agent may suggest a finer unit (sample/specimen), but Python never
+automatically decides that sample is the experimental unit — that is a
+scientific design decision.
 
 ### Independence status propagation (Phase 2.1)
 

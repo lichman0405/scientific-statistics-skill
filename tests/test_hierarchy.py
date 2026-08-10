@@ -919,3 +919,273 @@ def test_hierarchy_and_qc_independent_data():
     assert hier_result["summary"]["number_of_synthesis_batches"] == 3
     assert hier_result["summary"]["experimental_unit_count"] == 3
     assert hier_result["summary"]["observation_role_distribution"]["experimental_unit"] == 3
+
+
+# ===================================================================
+# E1 — Explicit experimental-unit override (P0-2 regression hardening)
+# ===================================================================
+
+
+def _longitudinal_sample_fixture() -> pd.DataFrame:
+    """Longitudinal synthetic fixture: 2 synthesis batches, 4 samples,
+    treatment assigned at sample level, storage days 0/1/7 with two
+    technical repeats per sample per day (24 rows)."""
+    rows = []
+    sample_assignments = [
+        ("B1", "S1", "Control"), ("B1", "S2", "Treatment"),
+        ("B2", "S3", "Control"), ("B2", "S4", "Treatment"),
+    ]
+    for synth, sample, trt in sample_assignments:
+        for day in (0, 1, 7):
+            for rep in (1, 2):
+                rows.append({
+                    "synthesis_batch": synth,
+                    "sample_id": sample,
+                    "treatment": trt,
+                    "storage_day": day,
+                    "response": float(100.0 + 5.0 * day + 10.0 * (trt == "Treatment") + rep),
+                })
+    return pd.DataFrame(rows)
+
+
+def test_e1_explicit_sample_unit_override():
+    """--experimental-unit-column sample_id → 4 experimental units at
+    sample level; technical repeats and repeated occasions must not
+    inflate independent n."""
+    df = _longitudinal_sample_fixture()
+    result = from_dataframe(
+        df,
+        synthesis_column="synthesis_batch",
+        sample_column="sample_id",
+        time_column="storage_day",
+        experimental_unit_column="sample_id",
+    )
+    assert result["valid"] is True
+    s = result["summary"]
+    # Independent n = 4 samples, NOT 2 synthesis batches, NOT 24 rows
+    assert s["experimental_unit_count"] == 4
+    assert s["experimental_unit_level"] == "sample"
+    assert s["number_of_synthesis_batches"] == 2
+    # Observation count stays separated from independent n
+    assert s["total_observations"] != s["experimental_unit_count"]
+    # Repeated occasions / technical repeats are not units
+    assert s["observation_role_distribution"]["experimental_unit"] == 4
+    # Independence is structurally ASSUMED, never auto-confirmed
+    assert s["independence_status"] == "assumed"
+    # Provenance recorded
+    assert s["experimental_unit_override"]["explicit"] is True
+    assert s["experimental_unit_override"]["column"] == "sample_id"
+    assert s["experimental_unit_override"]["level"] == "sample"
+
+
+def test_e1_no_override_keeps_synthesis_default():
+    """Without the override the v0.2 default (synthesis batch as unit)
+    is preserved — backward compatibility."""
+    df = _longitudinal_sample_fixture()
+    result = from_dataframe(
+        df,
+        synthesis_column="synthesis_batch",
+        sample_column="sample_id",
+        time_column="storage_day",
+    )
+    s = result["summary"]
+    assert s["experimental_unit_count"] == 2
+    assert s["experimental_unit_level"] == "synthesis_batch"
+    assert "experimental_unit_override" not in s
+
+
+def test_e1_synthesis_becomes_container_metadata():
+    """Under the sample override, synthesis batches are demoted to
+    upper-level container metadata and no longer count as units."""
+    df = _longitudinal_sample_fixture()
+    result = from_dataframe(
+        df,
+        synthesis_column="synthesis_batch",
+        sample_column="sample_id",
+        time_column="storage_day",
+        experimental_unit_column="sample_id",
+    )
+    dist = result["summary"]["observation_role_distribution"]
+    assert dist["container"] == 2
+    # Only the 4 sample units carry experimental_unit role
+    assert dist["experimental_unit"] == 4
+
+
+def test_e1_technical_repeats_do_not_inflate_units():
+    """Duplicating every technical repeat must not change the number of
+    experimental units under the explicit sample override."""
+    df = _longitudinal_sample_fixture()
+    doubled = pd.concat([df, df], ignore_index=True)
+    r1 = from_dataframe(
+        df, synthesis_column="synthesis_batch", sample_column="sample_id",
+        time_column="storage_day", experimental_unit_column="sample_id",
+    )
+    r2 = from_dataframe(
+        doubled, synthesis_column="synthesis_batch", sample_column="sample_id",
+        time_column="storage_day", experimental_unit_column="sample_id",
+    )
+    assert r1["summary"]["experimental_unit_count"] == 4
+    assert r2["summary"]["experimental_unit_count"] == 4
+    assert r2["summary"]["experimental_unit_level"] == "sample"
+
+
+# ===================================================================
+# E2 — Column-name heuristics + CLI (P1-1 / P0-3)
+# ===================================================================
+
+
+def test_e2_column_name_heuristics():
+    """'synthesis_batch' is batch/block-like metadata; storage/elapsed
+    time names are time-like. Heuristics must improve recognition, never
+    force scientific decisions."""
+    from scistat_skill.hierarchy import (
+        _BATCH_CANDIDATES,
+        _SYNTHESIS_CANDIDATES,
+        _TIME_CANDIDATES,
+        _guess_column,
+    )
+    df = pd.DataFrame({
+        "synthesis_batch": ["B1", "B1", "B2", "B2"],
+        "sample_id": ["S1", "S2", "S3", "S4"],
+        "storage_day": [0, 1, 0, 1],
+        "response": [1.0, 2.0, 3.0, 4.0],
+    })
+    for name in ("synthesis_batch", "experimental_batch", "block", "block_id"):
+        assert name in _BATCH_CANDIDATES
+    assert "synthesis_batch" not in _SYNTHESIS_CANDIDATES
+    for name in ("storage_day", "storage_time", "elapsed_day", "elapsed_time"):
+        assert name in _TIME_CANDIDATES
+    # Auto-detection behavior with only those columns present
+    assert _guess_column(df, _SYNTHESIS_CANDIDATES) is None
+    assert _guess_column(df, _BATCH_CANDIDATES) == "synthesis_batch"
+    assert _guess_column(df, _TIME_CANDIDATES) == "storage_day"
+
+
+def test_cli_hierarchy_experimental_unit_column(tmp_path):
+    """CLI: hierarchy --experimental-unit-column sample_id → 4 units at
+    sample level, strict JSON output."""
+    import json as _json
+
+    from scistat_skill.cli import main
+
+    df = _longitudinal_sample_fixture()
+    path = tmp_path / "longitudinal.csv"
+    df.to_csv(path, index=False)
+    out = tmp_path / "hier.json"
+    rc = main([
+        "hierarchy", str(path),
+        "--synthesis-column", "synthesis_batch",
+        "--sample-column", "sample_id",
+        "--time-column", "storage_day",
+        "--experimental-unit-column", "sample_id",
+        "--output", str(out),
+    ])
+    assert rc == 0
+    payload = _json.loads(out.read_text(encoding="utf-8"))
+    assert payload["summary"]["experimental_unit_count"] == 4
+    assert payload["summary"]["experimental_unit_level"] == "sample"
+    assert payload["summary"]["experimental_unit_override"]["column"] == "sample_id"
+
+
+# ===================================================================
+# F3 — Schema / runtime consistency (independent review fix)
+# ===================================================================
+
+
+def _load_hierarchy_schema():
+    import json as _json
+    from pathlib import Path
+
+    schema_path = Path(__file__).resolve().parents[1] / "schemas" / "hierarchy.schema.json"
+    return _json.loads(schema_path.read_text(encoding="utf-8"))
+
+
+def test_f3_schema_observation_role_enum_contains_container():
+    """schemas/hierarchy.schema.json must include 'container' in the
+    observation_role enum, matching hierarchy.py's OBSERVATION_ROLES."""
+    schema = _load_hierarchy_schema()
+    role_enum = schema["properties"]["observations"]["items"]["properties"]["observation_role"]["enum"]
+    assert "container" in role_enum
+    # Existing roles remain valid
+    for role in ("experimental_unit", "technical_replicate",
+                 "repeated_measure", "sub_observation", "unknown", None):
+        assert role in role_enum
+    # schema_version stays 0.2
+    assert schema["properties"]["schema_version"]["const"] == "0.2"
+
+
+def test_f3_schema_validates_container_payload():
+    """A hierarchy payload with observation_role='container' must satisfy
+    the schema contract.
+
+    Verified WITHOUT the jsonschema dependency (the CI test environment
+    has no such package): required fields, enums, and property types are
+    checked against the schema JSON directly.
+    """
+    schema = _load_hierarchy_schema()
+    payload = {
+        "schema_version": "0.2",
+        "observations": [
+            {
+                "observation_id": "synthesis_B1",
+                "level": "synthesis_batch",
+                "parent_id": None,
+                "synthesis_id": "B1",
+                "sample_id": None,
+                "measurement_id": None,
+                "observation_role": "container",
+                "independence_status": None,
+                "batch_id": None,
+                "operator": None,
+                "instrument": None,
+                "time_point": None,
+                "cycle": None,
+                "response": None,
+                "status": None,
+            },
+            {
+                "observation_id": "S1",
+                "level": "sample",
+                "parent_id": "synthesis_B1",
+                "synthesis_id": "B1",
+                "sample_id": "B1/S1",
+                "measurement_id": None,
+                "observation_role": "experimental_unit",
+                "independence_status": "assumed",
+                "batch_id": None,
+                "operator": None,
+                "instrument": None,
+                "time_point": None,
+                "cycle": None,
+                "response": 10.0,
+                "status": "SUCCESS",
+            },
+        ],
+    }
+    # Direct contract check (no jsonschema dependency): required fields,
+    # enums, and property types are verified against the schema JSON.
+    item_props = schema["properties"]["observations"]["items"]
+    level_enum = item_props["properties"]["level"]["enum"]
+    role_enum = item_props["properties"]["observation_role"]["enum"]
+    ind_enum = item_props["properties"]["independence_status"]["enum"]
+
+    assert payload["schema_version"] == schema["properties"]["schema_version"]["const"]
+    assert len(payload["observations"]) >= schema["properties"]["observations"]["minItems"]
+
+    for obs in payload["observations"]:
+        # Required observation fields
+        for req in item_props["required"]:
+            assert req in obs, f"missing required observation field: {req}"
+        # observation_id: string or integer
+        assert isinstance(obs["observation_id"], (str, int))
+        # level enum
+        assert obs["level"] in level_enum, f"level {obs['level']!r} not in enum"
+        # observation_role enum — container is part of the contract
+        assert obs["observation_role"] in role_enum, (
+            f"observation_role {obs['observation_role']!r} not in enum"
+        )
+        # independence_status enum (null allowed for non-unit observations)
+        assert obs["independence_status"] in ind_enum
+        # container semantics: NOT an independent unit — independence null
+        if obs["observation_role"] == "container":
+            assert obs["independence_status"] is None

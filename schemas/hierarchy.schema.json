@@ -43,8 +43,8 @@
           },
           "observation_role": {
             "type": ["string", "null"],
-            "enum": ["experimental_unit", "technical_replicate", "repeated_measure", "sub_observation", "unknown", null],
-            "description": "What role does this observation play? experimental_unit = IS an independent experimental unit. technical_replicate = repeated measurement of the same unit under same conditions. repeated_measure = repeated observation across time/cycle/condition. sub_observation = nested within a measurement (e.g., SEM particle). unknown = role cannot be determined — triggers NEEDS_INDEPENDENCE_CONFIRMATION."
+            "enum": ["experimental_unit", "technical_replicate", "repeated_measure", "sub_observation", "container", "unknown", null],
+            "description": "What role does this observation play? experimental_unit = IS an independent experimental unit. technical_replicate = repeated measurement of the same unit under same conditions. repeated_measure = repeated observation across time/cycle/condition. sub_observation = nested within a measurement (e.g., SEM particle). container = upper structural grouping/container (e.g., synthesis batch under a sample-level experimental-unit override); NOT an independent experimental unit for the current claim; independence_status should normally be null. unknown = role cannot be determined — triggers NEEDS_INDEPENDENCE_CONFIRMATION."
           },
           "independence_status": {
             "type": ["string", "null"],

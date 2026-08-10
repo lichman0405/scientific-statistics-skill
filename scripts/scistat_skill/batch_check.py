@@ -67,6 +67,10 @@ _TREATMENT_CANDIDATES = [
 _BATCH_CANDIDATES = [
     "batch", "batch_id", "lot", "reagent_lot", "processing_batch",
     "date", "run", "plate", "reactor",
+    # Batch/block-like metadata.  A column named "synthesis_batch" is a
+    # container, NOT an automatic experimental unit — a name containing
+    # "synthesis" must never force the unit definition.
+    "synthesis_batch", "experimental_batch", "block", "block_id",
 ]
 _SYNTHESIS_CANDIDATES = [
     "synthesis_id", "synthesis", "synth_id", "batch_id",
@@ -76,6 +80,8 @@ _INSTRUMENT_CANDIDATES = ["instrument", "device", "machine", "instrument_id"]
 _OBSERVATION_LEVEL_CANDIDATES = [
     "time_point", "time", "day", "hour", "cycle", "measurement_id",
     "measurement", "meas_id", "run_id",
+    # Time/occasion-like names allowed to vary within an experimental unit
+    "storage_day", "storage_time", "elapsed_day", "elapsed_time",
 ]
 
 
@@ -90,6 +96,103 @@ def _guess_column(df: pd.DataFrame, candidates: list[str]) -> str | None:
 # ===================================================================
 # Public API
 # ===================================================================
+
+
+def _unit_incompatibility_issue() -> dict[str, Any]:
+    """Blocking issue for a proposed experimental unit that is
+    incompatible with the factor/nuisance assignment."""
+    return {
+        "code": "EXPERIMENTAL_UNIT_INCOMPATIBLE_WITH_ASSIGNMENT",
+        "severity": "blocking",
+        "message": (
+            "The proposed experimental unit is incompatible with the "
+            "factor/nuisance assignment. The unit may be too coarse. "
+            "Resolve the scientific experimental unit before "
+            "interpreting confounding."
+        ),
+    }
+
+
+def _nested_factor_nuisance_diagnostic(
+    df: pd.DataFrame,
+    factor_col: str | None,
+    nested_col: str | None,
+    factor_name: str,
+    nested_label: str,
+    synth_col: str | None,
+    eu_col: str | None,
+    obs_level_cols: list[str],
+    ind_status: str,
+    ind_source: str,
+) -> dict[str, Any]:
+    """Run a nested factor-vs-nuisance diagnostic WITH its own
+    unit-level consistency gate (e.g. treatment × operator,
+    treatment × instrument).
+
+    The nested diagnostic must never block a valid primary diagnostic:
+    when factor + nested column are inconsistent within the declared
+    experimental unit, only this nested report becomes non-evaluable
+    (no deduplication, no cross-tab, null classification).
+    """
+    nested_issues, nested_valid = _validate_unit_consistency(
+        df, factor_col, nested_col, synth_col, eu_col,
+        obs_level_cols, factor_name, nested_label,
+    )
+    if not nested_valid:
+        return _build_blocked_report(
+            df, factor_name, nested_label, ind_status, ind_source,
+            nested_issues + [_unit_incompatibility_issue()], nested_issues,
+        )
+    nested_eu = _build_experimental_unit_table(df, synth_col, eu_col)
+    nested_report = _check_factor_nuisance(
+        nested_eu, factor_col, nested_col, factor_name, nested_label,
+    )
+    nested_report["independence_status"] = ind_status
+    nested_report["independence_status_source"] = ind_source
+    nested_report["observation_count"] = len(df)
+    return nested_report
+
+
+def _build_blocked_report(
+    df: pd.DataFrame,
+    factor_name: str,
+    nuisance_name: str,
+    ind_status: str,
+    ind_source: str,
+    all_issues: list[dict[str, Any]],
+    consistency_issues: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build the report returned when unit-level consistency blocks diagnostics.
+
+    The proposed experimental unit is incompatible with the factor/nuisance
+    assignment.  No representative-row deduplication, no cross-tab, and no
+    confounding classification are produced: every diagnostic that depends
+    on the invalid unit definition is left null so the Agent cannot read a
+    fabricated design verdict.
+    """
+    return {
+        "experimental_unit_count": None,
+        "observation_count": len(df),
+        "factor": factor_name,
+        "nuisance_variable": nuisance_name,
+        "factor_levels": None,
+        "nuisance_levels": None,
+        "cross_tab": None,
+        "empty_cells": None,
+        "empty_cell_count": None,
+        "coverage": None,
+        "balance_summary": None,
+        "confounding_classification": None,
+        "identifiability": {"treatment_effect_identifiable": None},
+        "diagnostic_evaluable": False,
+        "experimental_unit_consistency": {
+            "valid": False,
+            "issues": consistency_issues,
+        },
+        "issues": all_issues,
+        "independence_status": ind_status,
+        "independence_status_source": ind_source,
+    }
 
 
 def check_batch_confounding(
@@ -194,6 +297,17 @@ def check_batch_confounding(
         obs_level_cols, factor_name, nuisance_name,
     )
 
+    # --- Step 1b: Blocking consistency issues STOP diagnostics ---
+    # A proposed experimental unit inside which the factor/nuisance
+    # assignment varies is scientifically invalid for cross-tabulation.
+    # Deduplicating to a representative row would fabricate a design that
+    # does not exist — the outcome would depend on row order.
+    if not consistency_valid:
+        return _build_blocked_report(
+            df, factor_name, nuisance_name, ind_status, ind_source,
+            consistency_issues + [_unit_incompatibility_issue()], consistency_issues,
+        )
+
     # --- Step 2: Build diagnostic experimental-unit table ---
     eu_df = _build_experimental_unit_table(df, synth_col, eu_col)
 
@@ -215,29 +329,23 @@ def check_batch_confounding(
     all_issues = consistency_issues + report.get("issues", [])
     report["issues"] = all_issues
 
-    # --- Operator diagnostics ---
+    # --- Operator diagnostics (own unit-level consistency gate) ---
+    # An invalid operator diagnostic must NOT block a valid primary
+    # treatment × batch diagnostic — only the nested report is affected.
     op_col = operator_column or _guess_column(df, _OPERATOR_CANDIDATES)
     if op_col and op_col in df.columns and op_col != factor_col and op_col != nuisance_col:
-        op_eu = _build_experimental_unit_table(df, synth_col, eu_col)
-        op_report = _check_factor_nuisance(
-            op_eu, factor_col, op_col, factor_name, "operator",
+        report["operator_diagnostics"] = _nested_factor_nuisance_diagnostic(
+            df, factor_col, op_col, factor_name, "operator",
+            synth_col, eu_col, obs_level_cols, ind_status, ind_source,
         )
-        op_report["independence_status"] = ind_status
-        op_report["independence_status_source"] = ind_source
-        op_report["observation_count"] = len(df)
-        report["operator_diagnostics"] = op_report
 
-    # --- Instrument diagnostics ---
+    # --- Instrument diagnostics (own unit-level consistency gate) ---
     inst_col = instrument_column or _guess_column(df, _INSTRUMENT_CANDIDATES)
     if inst_col and inst_col in df.columns and inst_col != factor_col and inst_col != nuisance_col:
-        inst_eu = _build_experimental_unit_table(df, synth_col, eu_col)
-        inst_report = _check_factor_nuisance(
-            inst_eu, factor_col, inst_col, factor_name, "instrument",
+        report["instrument_diagnostics"] = _nested_factor_nuisance_diagnostic(
+            df, factor_col, inst_col, factor_name, "instrument",
+            synth_col, eu_col, obs_level_cols, ind_status, ind_source,
         )
-        inst_report["independence_status"] = ind_status
-        inst_report["independence_status_source"] = ind_source
-        inst_report["observation_count"] = len(df)
-        report["instrument_diagnostics"] = inst_report
 
     return report
 
@@ -447,6 +555,31 @@ def _build_experimental_unit_table(
     return df.copy()
 
 
+def experimental_unit_column_issue(
+    df: pd.DataFrame,
+    experimental_unit_column: str | None,
+) -> dict[str, Any] | None:
+    """Blocking issue when an EXPLICITLY declared experimental-unit column
+    is missing from the data; None when present (or not declared).
+
+    An explicitly declared experimental unit must exist.  It is never
+    silently replaced by a synthesis column or row pseudo-units.
+    """
+    if experimental_unit_column is None or experimental_unit_column in df.columns:
+        return None
+    return {
+        "code": "EXPERIMENTAL_UNIT_COLUMN_NOT_FOUND",
+        "severity": "blocking",
+        "message": (
+            f"Explicit experimental-unit column '{experimental_unit_column}' "
+            f"not found in data. Available columns: {list(df.columns)}. "
+            f"An explicitly declared experimental unit must exist — no "
+            f"fallback to synthesis or row pseudo-units is applied."
+        ),
+        "declared_column": experimental_unit_column,
+    }
+
+
 def build_model_observation_table(
     df: pd.DataFrame,
     *,
@@ -470,12 +603,23 @@ def build_model_observation_table(
     experimental_unit_column : str, optional
         Explicit experimental-unit column.  Takes precedence.
 
+    Raises
+    ------
+    ValueError
+        When ``experimental_unit_column`` is provided but missing from
+        the data.  An explicit declaration is a hard contract: it never
+        falls back to the synthesis column or to row pseudo-units.
+
     Returns
     -------
     pd.DataFrame
         The full observation table with an ``experimental_unit_id``
         column added (or the existing one preserved).
     """
+    issue = experimental_unit_column_issue(df, experimental_unit_column)
+    if issue is not None:
+        raise ValueError(issue["message"])
+
     result = df.copy()
 
     if experimental_unit_column and experimental_unit_column in result.columns:
@@ -483,7 +627,9 @@ def build_model_observation_table(
     elif synthesis_column and synthesis_column in result.columns:
         result["experimental_unit_id"] = result[synthesis_column]
     else:
-        # Fallback: use row index as pseudo-unit (with warning in docs)
+        # Fallback: use row index as pseudo-unit (with warning in docs).
+        # Reached ONLY when no explicit experimental-unit column was
+        # declared (experimental_unit_column is None).
         result["experimental_unit_id"] = [f"row_{i}" for i in range(len(result))]
 
     return result
@@ -563,34 +709,38 @@ def _check_factor_nuisance(
     nuisance_levels_raw = sorted(clean[nuisance_col].dropna().unique().tolist())
 
     # --- Build cross-tab (experimental-unit counts per cell) ---
+    # Keys are STRINGS for both axes.  Level values may be numeric (e.g.
+    # storage_day as a factor); the classification / identifiability
+    # engines index cross_tab with str() keys, so raw types would make
+    # the diagnostics KeyError or, worse, silently skip cells.
     cross_tab: dict[str, dict[str, int]] = {}
     for fl in factor_levels_raw:
-        cross_tab[fl] = {}
+        cross_tab[str(fl)] = {}
         for nl in nuisance_levels_raw:
             count = int(((clean[factor_col] == fl) & (clean[nuisance_col] == nl)).sum())
-            cross_tab[fl][nl] = count
+            cross_tab[str(fl)][str(nl)] = count
 
     # --- Empty cells ---
     empty_cells: list[dict[str, str]] = []
     for fl in factor_levels_raw:
         for nl in nuisance_levels_raw:
-            if cross_tab[fl][nl] == 0:
-                empty_cells.append({"factor_level": fl, "nuisance_level": nl})
+            if cross_tab[str(fl)][str(nl)] == 0:
+                empty_cells.append({"factor_level": str(fl), "nuisance_level": str(nl)})
 
     # --- Coverage ---
     factor_coverage: dict[str, list[str]] = {}
     for fl in factor_levels_raw:
-        factor_coverage[fl] = sorted([
-            nl for nl in nuisance_levels_raw if cross_tab[fl][nl] > 0
+        factor_coverage[str(fl)] = sorted([
+            str(nl) for nl in nuisance_levels_raw if cross_tab[str(fl)][str(nl)] > 0
         ])
     nuisance_coverage: dict[str, list[str]] = {}
     for nl in nuisance_levels_raw:
-        nuisance_coverage[nl] = sorted([
-            fl for fl in factor_levels_raw if cross_tab[fl][nl] > 0
+        nuisance_coverage[str(nl)] = sorted([
+            str(fl) for fl in factor_levels_raw if cross_tab[str(fl)][str(nl)] > 0
         ])
 
     # --- Balance summary ---
-    cell_counts = [cross_tab[fl][nl] for fl in factor_levels_raw for nl in nuisance_levels_raw]
+    cell_counts = [cross_tab[str(fl)][str(nl)] for fl in factor_levels_raw for nl in nuisance_levels_raw]
     nonzero_cell_counts = [c for c in cell_counts if c > 0]
     min_per_cell = min(nonzero_cell_counts) if nonzero_cell_counts else 0
     max_per_cell = max(nonzero_cell_counts) if nonzero_cell_counts else 0
@@ -632,7 +782,7 @@ def _check_factor_nuisance(
             "nuisance_coverage": nuisance_coverage,
         },
         "balance_summary": {
-            "cell_counts": [[cross_tab[fl][nl] for nl in nuisance_levels_raw] for fl in factor_levels_raw],
+            "cell_counts": [[cross_tab[str(fl)][str(nl)] for nl in nuisance_levels_raw] for fl in factor_levels_raw],
             "min_per_cell": min_per_cell,
             "max_per_cell": max_per_cell,
             "imbalance_ratio": round(imbalance_ratio, 2) if imbalance_ratio != float("inf") else None,
@@ -640,6 +790,7 @@ def _check_factor_nuisance(
         },
         "confounding_classification": classification,
         "identifiability": identifiability,
+        "diagnostic_evaluable": True,
         "issues": issues,
         "independence_status": independence_status,
     }

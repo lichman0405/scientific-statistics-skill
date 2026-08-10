@@ -410,6 +410,32 @@ def fit_mixed_model(
             "issues": validation["issues"],
         })
 
+    # --- Step 1b: Formula response must match the response argument ---
+    if formula is not None:
+        lhs = _formula_lhs(formula)
+        if lhs is None or lhs != response:
+            return _sanitize_json_value({
+                "fitted": False,
+                "fit_status": "blocked",
+                "validation": validation,
+                "fit_meta": None,
+                "fixed_effects": None,
+                "random_effects": None,
+                "fit_summary": None,
+                "convergence": None,
+                "issues": validation["issues"] + [{
+                    "code": "FORMULA_RESPONSE_MISMATCH",
+                    "severity": "blocking",
+                    "message": (
+                        f"Formula response does not match the response "
+                        f"argument. response argument: '{response}', "
+                        f"formula response: '{lhs}'. The formula LHS must "
+                        f"equal the response argument; transformed responses "
+                        f"are not supported in v0.2."
+                    ),
+                }],
+            })
+
     # --- Step 2: Build formula ---
     if formula is None:
         formula = _build_formula(response, fixed_effects)
@@ -586,6 +612,81 @@ def summarize_mixed_model(
     }
 
 
+def _formula_lhs(formula: str) -> str | None:
+    """Return the response (LHS) of an R-style formula, or None when the
+    formula has no '~'.  v0.2 supports plain column responses only —
+    transformed responses (e.g. log(y)) are not supported."""
+    if "~" not in formula:
+        return None
+    return formula.split("~", 1)[0].strip()
+
+
+def formula_fixed_effect_terms(formula: str) -> list[str]:
+    """Return the RHS fixed-effect terms of an R-style formula.
+
+    Exposed for CLI routing so pre-fit validation (predictor column
+    existence, constant predictors, complete-case rows) uses the SAME
+    predictor set as the actual formula fit — a formula-only invocation
+    must never validate an empty fixed-effects list.
+    """
+    return _formula_rhs_terms(formula, "")
+
+
+def _formula_rhs_terms(formula: str, response: str) -> list[str]:
+    """Split an R-style formula into its fixed-effect terms on the RHS.
+
+    ``"y ~ treatment * time"`` -> ``["treatment * time"]``;
+    ``"y ~ treatment + time"`` -> ``["treatment", "time"]``.
+    ``C()`` wrappers and ``*``/``:`` interactions are preserved as terms;
+    raw column extraction is handled by ``_formula_term_columns``.
+    """
+    rhs = formula.split("~", 1)[1].strip() if "~" in formula else formula.strip()
+    return [t.strip() for t in rhs.split("+") if t.strip()]
+
+
+def _nested_formula_check(
+    df: pd.DataFrame,
+    formula_full: str,
+    formula_reduced: str,
+) -> dict[str, Any] | None:
+    """Check that the reduced formula's expanded design is a column subset
+    of the full formula's expanded design (same data, patsy encoding).
+
+    Returns a blocking issue dict when the models are NOT nested, or None
+    when the check passes (or cannot be evaluated).
+    """
+    try:
+        import patsy
+
+        full_info = patsy.dmatrices(formula_full, df)[1].design_info
+        reduced_info = patsy.dmatrices(formula_reduced, df)[1].design_info
+    except Exception as exc:
+        return {
+            "code": "FORMULA_CHECK_UNAVAILABLE",
+            "severity": "error",
+            "message": (
+                f"Could not expand formulas for nesting check: {exc}. "
+                f"Verify that both formulas reference existing columns."
+            ),
+        }
+
+    full_cols = set(full_info.column_names)
+    reduced_cols = set(reduced_info.column_names)
+    if not reduced_cols <= full_cols:
+        extra = sorted(reduced_cols - full_cols)
+        return {
+            "code": "MODELS_NOT_NESTED",
+            "severity": "error",
+            "message": (
+                f"Reduced model design has columns not present in the full "
+                f"model design: {extra}. Likelihood-ratio comparison requires "
+                f"nested models."
+            ),
+            "reduced_only_columns": extra,
+        }
+    return None
+
+
 def compare_nested_fixed_effect_models(
     df: pd.DataFrame,
     *,
@@ -596,45 +697,209 @@ def compare_nested_fixed_effect_models(
     grouping: str = "experimental_unit_id",
     independence_status: str = "assumed",
     excluded_synthesis_ids: list[str] | None = None,
+    formula_full: str | None = None,
+    formula_reduced: str | None = None,
 ) -> dict[str, Any]:
     """Compare nested fixed-effect models via ML likelihood-ratio.
 
     Both models are fitted with **ML** (not REML), because REML likelihoods
     are not comparable across models with different fixed-effect structures.
+    Both models share the same random-effects specification.
+
+    ``formula_full`` / ``formula_reduced``: when provided, comparison runs
+    on full R-style formulas (e.g. ``y ~ treatment * time`` vs
+    ``y ~ treatment + time``).  Nesting is verified on the patsy-expanded
+    design columns, both models are fitted on the same complete rows, and
+    the LR statistic / df / p-value are computed deterministically.
+
+    Without formulas, the legacy list-based path is used.
     """
     issues: list[dict[str, Any]] = []
 
-    if not set(fixed_effects_reduced) < set(fixed_effects_full):
-        return _sanitize_json_value({
-            "comparison_valid": False,
-            "full_model": None,
-            "reduced_model": None,
-            "lr_statistic": None,
-            "lr_df": None,
-            "lr_pvalue": None,
-            "issues": [{
-                "code": "MODELS_NOT_NESTED",
-                "severity": "error",
-                "message": (
-                    f"Reduced fixed effects {fixed_effects_reduced} are not a "
-                    f"strict subset of full fixed effects {fixed_effects_full}. "
-                    f"Likelihood-ratio comparison requires nested models."
-                ),
-            }],
-        })
+    formula_mode = formula_full is not None or formula_reduced is not None
+    if formula_mode:
+        if formula_full is None or formula_reduced is None:
+            return _sanitize_json_value({
+                "comparison_valid": False,
+                "full_model": None,
+                "reduced_model": None,
+                "lr_statistic": None,
+                "lr_df": None,
+                "lr_pvalue": None,
+                "issues": [{
+                    "code": "FORMULA_PAIR_REQUIRED",
+                    "severity": "error",
+                    "message": (
+                        "Both formula_full and formula_reduced must be "
+                        "provided for formula-based nested comparison."
+                    ),
+                }],
+            })
 
-    full_result = fit_mixed_model(
-        df, response=response, fixed_effects=fixed_effects_full,
-        random_effects=random_effects, grouping=grouping,
-        reml=False, independence_status=independence_status,
-        excluded_synthesis_ids=excluded_synthesis_ids,
-    )
-    reduced_result = fit_mixed_model(
-        df, response=response, fixed_effects=fixed_effects_reduced,
-        random_effects=random_effects, grouping=grouping,
-        reml=False, independence_status=independence_status,
-        excluded_synthesis_ids=excluded_synthesis_ids,
-    )
+        # --- Formula mode ---
+        # Both formula LHS values must equal the response argument; a
+        # mismatch means the comparison would silently fit different
+        # responses (or crash later), so it blocks explicitly.
+        lhs_full = _formula_lhs(formula_full)
+        lhs_reduced = _formula_lhs(formula_reduced)
+        if lhs_full is None or lhs_reduced is None \
+                or lhs_full != response or lhs_reduced != response:
+            issues.append({
+                "code": "FORMULA_RESPONSE_MISMATCH",
+                "severity": "blocking",
+                "message": (
+                    f"Formula response does not match the response argument. "
+                    f"response argument: '{response}', full formula response: "
+                    f"'{lhs_full}', reduced formula response: '{lhs_reduced}'. "
+                    f"Both formula LHS values must equal the response "
+                    f"argument; transformed responses are not supported "
+                    f"in v0.2."
+                ),
+            })
+            return _sanitize_json_value({
+                "comparison_valid": False,
+                "full_model": None,
+                "reduced_model": None,
+                "lr_statistic": None,
+                "lr_df": None,
+                "lr_pvalue": None,
+                "issues": issues,
+            })
+
+        terms_full = _formula_rhs_terms(formula_full, response)
+        terms_reduced = _formula_rhs_terms(formula_reduced, response)
+
+        # Both models must be fitted on the SAME rows for a valid LRT.
+        # Raw columns are extracted per term: _formula_term_columns splits
+        # on ':'/'*' only, so the '+'-joined string must never be passed to it.
+        raw_cols_full = [c for term in terms_full for c in _formula_term_columns(term)]
+        raw_cols_reduced = [c for term in terms_reduced for c in _formula_term_columns(term)]
+        fit_cols = [response, grouping] + sorted(set(raw_cols_full + raw_cols_reduced))
+
+        # Validate required columns BEFORE dropna — a missing grouping /
+        # response / predictor name must produce a structured blocked
+        # comparison, never a KeyError.
+        missing_cols = sorted(set(fit_cols) - set(df.columns))
+        if missing_cols:
+            issues.append({
+                "code": "MISSING_MODEL_COLUMNS",
+                "severity": "blocking",
+                "message": (
+                    f"Required model columns missing from data: {missing_cols}. "
+                    f"Required: {sorted(fit_cols)}. "
+                    f"No fallback to another experimental unit is applied."
+                ),
+                "missing_columns": missing_cols,
+            })
+            return _sanitize_json_value({
+                "comparison_valid": False,
+                "full_model": None,
+                "reduced_model": None,
+                "lr_statistic": None,
+                "lr_df": None,
+                "lr_pvalue": None,
+                "issues": issues,
+            })
+
+        fit_df = df.dropna(subset=fit_cols).copy()
+
+        nesting_issue = _nested_formula_check(fit_df, formula_full, formula_reduced)
+        if nesting_issue is not None:
+            issues.append(nesting_issue)
+            return _sanitize_json_value({
+                "comparison_valid": False,
+                "full_model": None,
+                "reduced_model": None,
+                "lr_statistic": None,
+                "lr_df": None,
+                "lr_pvalue": None,
+                "issues": issues,
+            })
+
+        full_result = fit_mixed_model(
+            fit_df, response=response, fixed_effects=terms_full,
+            formula=formula_full,
+            random_effects=random_effects, grouping=grouping,
+            reml=False, independence_status=independence_status,
+            excluded_synthesis_ids=excluded_synthesis_ids,
+        )
+        reduced_result = fit_mixed_model(
+            fit_df, response=response, fixed_effects=terms_reduced,
+            formula=formula_reduced,
+            random_effects=random_effects, grouping=grouping,
+            reml=False, independence_status=independence_status,
+            excluded_synthesis_ids=excluded_synthesis_ids,
+        )
+        comparison_meta = {
+            "comparison_method": "ml_likelihood_ratio",
+            "likelihood_method": "ML",
+            "likelihood_type": "maximum_likelihood",
+            "formula_full": formula_full,
+            "formula_reduced": formula_reduced,
+            "common_observation_count": len(fit_df),
+            "nesting_check": "patsy_expanded_design_columns",
+        }
+    else:
+        # --- Legacy list-based mode ---
+        # Defensive: public callers may pass None (e.g. optional CLI
+        # flags); never let set(None) raise TypeError.
+        if fixed_effects_full is None or fixed_effects_reduced is None:
+            issues.append({
+                "code": "MISSING_FIXED_EFFECTS_SPEC",
+                "severity": "blocking",
+                "message": (
+                    f"Fixed-effects specification incomplete: "
+                    f"fixed_effects_full={fixed_effects_full!r}, "
+                    f"fixed_effects_reduced={fixed_effects_reduced!r}. "
+                    f"Both the full and reduced fixed-effects lists are "
+                    f"required for list-based nested comparison."
+                ),
+            })
+            return _sanitize_json_value({
+                "comparison_valid": False,
+                "full_model": None,
+                "reduced_model": None,
+                "lr_statistic": None,
+                "lr_df": None,
+                "lr_pvalue": None,
+                "issues": issues,
+            })
+        if not set(fixed_effects_reduced) < set(fixed_effects_full):
+            return _sanitize_json_value({
+                "comparison_valid": False,
+                "full_model": None,
+                "reduced_model": None,
+                "lr_statistic": None,
+                "lr_df": None,
+                "lr_pvalue": None,
+                "issues": [{
+                    "code": "MODELS_NOT_NESTED",
+                    "severity": "error",
+                    "message": (
+                        f"Reduced fixed effects {fixed_effects_reduced} are not a "
+                        f"strict subset of full fixed effects {fixed_effects_full}. "
+                        f"Likelihood-ratio comparison requires nested models."
+                    ),
+                }],
+            })
+
+        full_result = fit_mixed_model(
+            df, response=response, fixed_effects=fixed_effects_full,
+            random_effects=random_effects, grouping=grouping,
+            reml=False, independence_status=independence_status,
+            excluded_synthesis_ids=excluded_synthesis_ids,
+        )
+        reduced_result = fit_mixed_model(
+            df, response=response, fixed_effects=fixed_effects_reduced,
+            random_effects=random_effects, grouping=grouping,
+            reml=False, independence_status=independence_status,
+            excluded_synthesis_ids=excluded_synthesis_ids,
+        )
+        comparison_meta = {
+            "comparison_method": "ml_likelihood_ratio",
+            "likelihood_method": "ML",
+            "likelihood_type": "maximum_likelihood",
+        }
 
     if not full_result["fitted"] or not reduced_result["fitted"]:
         issues.append({
@@ -649,6 +914,7 @@ def compare_nested_fixed_effect_models(
             "lr_statistic": None,
             "lr_df": None,
             "lr_pvalue": None,
+            "comparison_meta": comparison_meta,
             "issues": issues,
         })
 
@@ -684,6 +950,7 @@ def compare_nested_fixed_effect_models(
         "lr_statistic": round(lr_stat, 6),
         "lr_df": lr_df,
         "lr_pvalue": round(lr_pvalue, 8) if lr_pvalue is not None else None,
+        "comparison_meta": comparison_meta,
         "issues": comparison_issues,
     })
 
@@ -1051,7 +1318,7 @@ def _validate_grouping(df: pd.DataFrame, grouping: str) -> dict[str, Any]:
             "min": min_size, "max": max_size, "median": median_size,
             "singleton_groups": singleton_groups,
         },
-        "group_ids": sorted(valid_groups.tolist())[:50],
+        "group_ids": _sorted_group_ids(valid_groups.tolist())[:50],
     }
 
 
@@ -1821,6 +2088,19 @@ def _extract_fit_summary(result: Any, fit_meta: dict[str, Any]) -> dict[str, Any
         return {"error": str(exc)}
 
 
+def _sorted_group_ids(values: list) -> list:
+    """Stable JSON-safe ordering of group IDs.
+
+    Plain ``sorted()`` for homogeneous types (preserves the existing
+    public output semantics for normal group IDs); a type-aware fallback
+    only when mixed int/str values would otherwise raise TypeError.
+    """
+    try:
+        return sorted(values)
+    except TypeError:
+        return sorted(values, key=lambda v: (type(v).__name__, str(v)))
+
+
 # ===================================================================
 # Validation report helper
 # ===================================================================
@@ -1838,14 +2118,22 @@ def _build_validation_report(
     blocking = [i for i in issues if i.get("severity") == "blocking"]
     valid = len(blocking) == 0
 
-    groups_col = df[grouping].dropna().unique() if grouping in df.columns else []
+    # Group IDs are normalized to a plain Python list.  The grouping
+    # column may be missing (early gates return before _validate_grouping
+    # runs), all-NA, or single-valued — every case must produce a stable
+    # structured report instead of an exception.
+    if grouping in df.columns:
+        group_values = df[grouping].dropna().unique().tolist()
+    else:
+        group_values = []
+    group_ids = _sorted_group_ids(group_values)
 
     report: dict[str, Any] = {
         "valid": valid,
         "issues": issues,
         "observation_count": len(df),
-        "group_count": len(groups_col),
-        "group_ids": sorted(groups_col.tolist())[:50],
+        "group_count": len(group_ids),
+        "group_ids": group_ids[:50],
     }
 
     if excluded_synthesis_ids:

@@ -3,14 +3,23 @@ from __future__ import annotations
 import argparse
 import sys
 
-from .batch_check import check_batch_confounding, build_model_observation_table
+from .batch_check import (
+    build_model_observation_table,
+    check_batch_confounding,
+    experimental_unit_column_issue,
+)
 from .compare import compare_multiple, compare_two_independent, compare_two_paired
 from .correlation import correlate
 from .descriptive import summarize
 from .hierarchy import from_dataframe as hierarchy_from_dataframe
 from .hierarchy import validate as hierarchy_validate
 from .io import load_table
-from .mixed import compare_nested_fixed_effect_models, fit_mixed_model, validate_mixed_model_spec
+from .mixed import (
+    compare_nested_fixed_effect_models,
+    fit_mixed_model,
+    formula_fixed_effect_terms,
+    validate_mixed_model_spec,
+)
 from .plots import group_plot, scatter_plot
 from .qc import inspect_dataframe
 from .regression import ols_regression
@@ -104,7 +113,7 @@ def _parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("mixed")
     add_input(sp)
     sp.add_argument("--response", required=True, help="Numeric response column")
-    sp.add_argument("--fixed-effects", nargs="+", required=True, help="Fixed-effect column names")
+    sp.add_argument("--fixed-effects", nargs="*", default=None, help="Fixed-effect column names (optional when --formula is given)")
     sp.add_argument("--random-effects", nargs="+", required=True, help="Random-effect terms (e.g. 1 for random intercept, 1 temperature for random slope)")
     sp.add_argument("--grouping", default="experimental_unit_id", help="Grouping column (default: experimental_unit_id)")
     sp.add_argument("--no-reml", action="store_true", dest="no_reml", help="Use ML instead of REML")
@@ -112,11 +121,13 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--independence-status", default="assumed", dest="independence_status", choices=["confirmed", "assumed", "needs_confirmation"])
     sp.add_argument("--random-slope", default=None, dest="random_slope", help="Single random-slope column")
     sp.add_argument("--synthesis", default=None, dest="synthesis_column", help="Experimental unit column for build_model_observation_table")
+    sp.add_argument("--experimental-unit", default=None, dest="experimental_unit_column", help="Explicit experimental-unit column (wins over --synthesis)")
     sp.add_argument("--status-column", default=None, dest="status_column", help="Column with synthesis status for exclusion classification")
     sp.add_argument("--confidence-level", type=float, default=0.95, dest="confidence_level", help="Confidence level for fixed-effect CIs (default: 0.95)")
     sp.add_argument("--validate-only", action="store_true", dest="validate_only", help="Only validate, do not fit")
-    sp.add_argument("--compare", action="store_true", help="Compare nested models (requires --reduced-fixed-effects)")
+    sp.add_argument("--compare", action="store_true", help="Compare nested models (requires --reduced-fixed-effects or --reduced-formula)")
     sp.add_argument("--reduced-fixed-effects", nargs="*", default=None, dest="reduced_fixed_effects", help="Reduced fixed effects for nested comparison")
+    sp.add_argument("--reduced-formula", default=None, dest="reduced_formula", help="Reduced R-style formula for nested comparison (with --formula)")
 
     sp = sub.add_parser("repeated")
     add_input(sp)
@@ -170,6 +181,7 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--time-column")
     sp.add_argument("--cycle-column")
     sp.add_argument("--status-column")
+    sp.add_argument("--experimental-unit-column", default=None, dest="experimental_unit_column")
     return p
 
 
@@ -202,6 +214,7 @@ def _handle_hierarchy(args) -> dict:
         time_column=args.time_column,
         cycle_column=args.cycle_column,
         status_column=args.status_column,
+        experimental_unit_column=getattr(args, "experimental_unit_column", None),
     )
 
 
@@ -228,53 +241,132 @@ def _handle_mixed(args) -> dict:
     """Fit or validate a linear mixed-effects model."""
     df = load_table(args.file, getattr(args, "sheet", None))
 
-    # Build model observation table if synthesis column provided
-    if args.synthesis_column:
+    synthesis_column = getattr(args, "synthesis_column", None)
+    experimental_unit_column = getattr(args, "experimental_unit_column", None)
+    formula = getattr(args, "formula", None)
+
+    # An explicitly declared experimental-unit column must exist.  A typo
+    # must never silently fall back to --synthesis or row pseudo-units,
+    # and never record fake "explicit_column" provenance.
+    eu_issue = experimental_unit_column_issue(df, experimental_unit_column)
+    if eu_issue is not None:
+        return {
+            "error": eu_issue["code"],
+            "fitted": False,
+            "fit_status": "blocked",
+            "issues": [eu_issue],
+        }
+
+    # When --formula is given without --fixed-effects, derive the
+    # validation terms from the formula RHS so pre-fit validation
+    # (predictor existence, constant predictors, complete-case rows) uses
+    # the same predictors as the actual formula fit.
+    formula_terms = formula_fixed_effect_terms(formula) if formula else []
+
+    # Build model observation table when synthesis or an explicit
+    # experimental-unit column is provided.  Explicit wins: it takes
+    # precedence over --synthesis (build_model_observation_table).
+    grouping_provenance: dict | None = None
+    if synthesis_column or experimental_unit_column:
         df = build_model_observation_table(
-            df, synthesis_column=args.synthesis_column,
+            df,
+            synthesis_column=synthesis_column,
+            experimental_unit_column=experimental_unit_column,
         )
+        if experimental_unit_column and synthesis_column:
+            grouping_provenance = {
+                "source": "explicit_column",
+                "experimental_unit_column": experimental_unit_column,
+                "synthesis_column": synthesis_column,
+                "note": (
+                    "explicit experimental-unit column takes precedence "
+                    "over --synthesis for the experimental_unit_id grouping."
+                ),
+            }
+        elif experimental_unit_column:
+            grouping_provenance = {
+                "source": "explicit_column",
+                "experimental_unit_column": experimental_unit_column,
+            }
+        else:
+            grouping_provenance = {
+                "source": "synthesis_column",
+                "synthesis_column": synthesis_column,
+            }
 
     if args.validate_only:
-        return validate_mixed_model_spec(
+        payload = validate_mixed_model_spec(
             df,
             response=args.response,
-            fixed_effects=args.fixed_effects,
+            fixed_effects=args.fixed_effects or formula_terms,
             random_effects=args.random_effects,
             grouping=args.grouping,
             independence_status=args.independence_status,
             random_slope=args.random_slope,
             status_column=getattr(args, "status_column", None),
         )
-
-    if args.compare:
-        if args.reduced_fixed_effects is None:
+    elif args.compare:
+        reduced_formula = getattr(args, "reduced_formula", None)
+        if reduced_formula:
+            if formula is None:
+                return {
+                    "error": "--reduced-formula requires --formula",
+                    "hint": "Provide the full formula for nested comparison.",
+                }
+            payload = compare_nested_fixed_effect_models(
+                df,
+                response=args.response,
+                fixed_effects_full=args.fixed_effects or [],
+                fixed_effects_reduced=args.reduced_fixed_effects or [],
+                random_effects=args.random_effects,
+                grouping=args.grouping,
+                independence_status=args.independence_status,
+                formula_full=formula,
+                formula_reduced=reduced_formula,
+            )
+        elif args.reduced_fixed_effects is None:
             return {
-                "error": "--compare requires --reduced-fixed-effects",
-                "hint": "Specify the reduced model's fixed effects for nested comparison.",
+                "error": "--compare requires --reduced-fixed-effects or --reduced-formula",
+                "hint": "Specify the reduced model for nested comparison.",
             }
-        return compare_nested_fixed_effect_models(
+        elif not args.fixed_effects:
+            return {
+                "error": "--compare with --reduced-fixed-effects requires --fixed-effects",
+                "hint": "Provide the full model's fixed effects for list-based comparison.",
+            }
+        else:
+            payload = compare_nested_fixed_effect_models(
+                df,
+                response=args.response,
+                fixed_effects_full=args.fixed_effects,
+                fixed_effects_reduced=args.reduced_fixed_effects,
+                random_effects=args.random_effects,
+                grouping=args.grouping,
+                independence_status=args.independence_status,
+            )
+    else:
+        if not args.fixed_effects and not formula:
+            return {
+                "error": "--fixed-effects or --formula is required",
+                "hint": "Specify fixed effects as column names or an R-style formula.",
+            }
+        payload = fit_mixed_model(
             df,
             response=args.response,
-            fixed_effects_full=args.fixed_effects,
-            fixed_effects_reduced=args.reduced_fixed_effects,
+            fixed_effects=args.fixed_effects or formula_terms,
             random_effects=args.random_effects,
             grouping=args.grouping,
+            reml=not args.no_reml,
+            formula=formula,
             independence_status=args.independence_status,
+            random_slope=args.random_slope,
+            status_column=getattr(args, "status_column", None),
+            confidence_level=getattr(args, "confidence_level", 0.95),
         )
 
-    return fit_mixed_model(
-        df,
-        response=args.response,
-        fixed_effects=args.fixed_effects,
-        random_effects=args.random_effects,
-        grouping=args.grouping,
-        reml=not args.no_reml,
-        formula=args.formula,
-        independence_status=args.independence_status,
-        random_slope=args.random_slope,
-        status_column=getattr(args, "status_column", None),
-        confidence_level=getattr(args, "confidence_level", 0.95),
-    )
+    if grouping_provenance is not None:
+        payload["experimental_unit_provenance"] = grouping_provenance
+    return payload
 
 
 def _handle_repeated(args) -> dict:

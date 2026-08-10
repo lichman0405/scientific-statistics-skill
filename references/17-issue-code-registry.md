@@ -56,6 +56,7 @@ or returns `fit_status` != `fitted` when the code is present.
 | `INDEPENDENCE_ASSUMED_NOT_CONFIRMED` | review | independence not confirmed | no | scientific confirmation required |
 | `NEEDS_INDEPENDENCE_CONFIRMATION` | warning | independence unknown | no | confirmation gate |
 | `TECHNICAL_REPLICATES_NOT_INDEPENDENT` | critical-review | technical replicates under one synthesis | no (but must be respected) | replicates ≠ independent syntheses |
+| `EXPERIMENTAL_UNIT_COLUMN_UNMAPPED` | review | explicit EU column maps to no hierarchy level | no | override ignored; default heuristic applied |
 
 ## batch_check — `batch_check.py`
 
@@ -73,6 +74,8 @@ or returns `fit_status` != `fitted` when the code is present.
 | `SEVERE_DESIGN_IMBALANCE` | warning | highly unbalanced cell counts | no | imbalance to report |
 | `INCONSISTENT_FACTOR_WITHIN_EXPERIMENTAL_UNIT` | blocking | factor varies within a unit | yes | unit-level assignment violated |
 | `INCONSISTENT_NUISANCE_WITHIN_EXPERIMENTAL_UNIT` | blocking | nuisance varies within a unit | yes | unit-level assignment violated |
+| `EXPERIMENTAL_UNIT_INCOMPATIBLE_WITH_ASSIGNMENT` | blocking | blocking consistency issue present | yes | diagnostics stopped; no cross-tab / classification (v0.2 regression hardening) |
+| `EXPERIMENTAL_UNIT_COLUMN_NOT_FOUND` | blocking | explicit EU column missing from data | yes | no fallback to synthesis / row pseudo-units |
 
 > Note: the emitted issue code is the short form `COMPLETE_CONFOUNDING`
 > while the classification value is `COMPLETE_TREATMENT_BATCH_CONFOUNDING`.
@@ -106,6 +109,11 @@ or returns `fit_status` != `fitted` when the code is present.
 | `NEEDS_INDEPENDENCE_CONFIRMATION` | blocking | independence unconfirmed | yes | independence gate |
 | `STATSMODELS_NOT_AVAILABLE` | error | statsmodels missing | yes | environment issue |
 | `MODELS_NOT_NESTED` | error | reduced model not nested | yes | LRT invalid |
+| `FORMULA_PAIR_REQUIRED` | error | only one of formula_full/formula_reduced given | yes | both formulas required |
+| `FORMULA_CHECK_UNAVAILABLE` | error | formula expansion fails (missing columns etc.) | yes | cannot verify nesting |
+| `FORMULA_RESPONSE_MISMATCH` | blocking | formula LHS ≠ response argument | yes | fit/comparison would use a different response |
+| `MISSING_MODEL_COLUMNS` | blocking | required model columns absent (formula comparison) | yes | structured block before dropna, no KeyError |
+| `MISSING_FIXED_EFFECTS_SPEC` | blocking | full/reduced fixed-effects list None (list-based compare) | yes | structured block, no TypeError |
 | `NEGATIVE_LR_STATISTIC` | warning | negative LR statistic | no | numerical anomaly |
 | `COMPARISON_MODEL_FIT_FAILED` | error | nested fit failed | yes | comparison unavailable |
 
