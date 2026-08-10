@@ -1695,3 +1695,112 @@ def test_f2_formula_lhs_consistent_single_model_still_fits():
     assert result["fitted"]
     codes = {i["code"] for i in result["issues"]}
     assert "FORMULA_RESPONSE_MISMATCH" not in codes
+
+
+# ===================================================================
+# G1 — Missing grouping column validation hardening (error-path fix)
+# ===================================================================
+
+
+def _missing_grouping_df() -> pd.DataFrame:
+    return pd.DataFrame({
+        "BET": [1000.0, 1010.0, 1100.0, 1110.0],
+        "treatment": ["C", "C", "T", "T"],
+    })
+
+
+def test_g1_validate_missing_grouping_column():
+    """Missing grouping column must produce a structured blocked report,
+    not an AttributeError."""
+    df = _missing_grouping_df()
+    result = validate_mixed_model_spec(
+        df, response="BET", fixed_effects=["treatment"],
+        random_effects=["1"], grouping="sample_id",
+        independence_status="assumed",
+    )
+    assert result["valid"] is False
+    assert result["group_count"] == 0
+    assert result["group_ids"] == []
+    codes = {i["code"] for i in result["issues"]}
+    assert "SINGLE_GROUPING_LEVEL" in codes
+    assert any(i.get("severity") == "blocking" for i in result["issues"])
+    # strict JSON
+    json.dumps(result, allow_nan=False)
+
+
+def test_g1_fit_missing_grouping_column():
+    """fit_mixed_model must return fitted=false / fit_status=blocked
+    instead of raising."""
+    df = _missing_grouping_df()
+    result = fit_mixed_model(
+        df, response="BET", fixed_effects=["treatment"],
+        random_effects=["1"], grouping="sample_id",
+    )
+    assert result["fitted"] is False
+    assert result["fit_status"] == "blocked"
+    assert result["validation"]["group_count"] == 0
+    assert result["validation"]["group_ids"] == []
+    json.dumps(result, allow_nan=False)
+
+
+def test_g1_early_gate_missing_grouping():
+    """Independence gate fires BEFORE the grouping gate — the report must
+    still be constructed safely with the missing grouping column
+    (_build_validation_report must be defensive, not rely on call order)."""
+    df = _missing_grouping_df()
+    result = validate_mixed_model_spec(
+        df, response="BET", fixed_effects=["treatment"],
+        random_effects=["1"], grouping="sample_id",
+        independence_status="needs_confirmation",
+    )
+    assert result["valid"] is False
+    assert result["group_count"] == 0
+    assert result["group_ids"] == []
+    codes = {i["code"] for i in result["issues"]}
+    assert "NEEDS_INDEPENDENCE_CONFIRMATION" in codes
+    json.dumps(result, allow_nan=False)
+
+
+def test_g1_existing_grouping_behavior_preserved():
+    """A present grouping column keeps its public output semantics."""
+    df = _make_random_intercept_data(n_groups=10, n_per_group=5, seed=42)
+    result = validate_mixed_model_spec(
+        df, response="BET", fixed_effects=["treatment"],
+        random_effects=["1"], grouping="experimental_unit_id",
+        independence_status="assumed",
+    )
+    assert result["valid"] is True
+    assert result["group_count"] == 10
+    assert result["group_ids"] == [f"G{i:03d}" for i in range(10)]
+
+
+def test_g1_all_na_grouping_column():
+    """Grouping column present but all-NA: stable empty report, no crash."""
+    df = _missing_grouping_df()
+    df["sample_id"] = [None, None, None, None]
+    result = validate_mixed_model_spec(
+        df, response="BET", fixed_effects=["treatment"],
+        random_effects=["1"], grouping="sample_id",
+        independence_status="assumed",
+    )
+    assert result["group_count"] == 0
+    assert result["group_ids"] == []
+    json.dumps(result, allow_nan=False)
+
+
+def test_g1_mixed_type_group_ids_stable():
+    """Mixed int/string group ids must sort deterministically without
+    TypeError and stay JSON-safe."""
+    df = pd.DataFrame({
+        "sample_id": [1, 2, "A", "B"],
+        "BET": [1.0, 2.0, 3.0, 4.0],
+        "treatment": ["C", "C", "T", "T"],
+    })
+    result = validate_mixed_model_spec(
+        df, response="BET", fixed_effects=["treatment"],
+        random_effects=["1"], grouping="sample_id",
+        independence_status="assumed",
+    )
+    assert result["group_count"] == 4
+    assert result["group_ids"] == [1, 2, "A", "B"]  # numeric block first, then strings
+    json.dumps(result, allow_nan=False)

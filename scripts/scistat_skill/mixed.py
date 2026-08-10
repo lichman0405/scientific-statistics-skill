@@ -1258,7 +1258,7 @@ def _validate_grouping(df: pd.DataFrame, grouping: str) -> dict[str, Any]:
             "min": min_size, "max": max_size, "median": median_size,
             "singleton_groups": singleton_groups,
         },
-        "group_ids": sorted(valid_groups.tolist())[:50],
+        "group_ids": _sorted_group_ids(valid_groups.tolist())[:50],
     }
 
 
@@ -2028,6 +2028,19 @@ def _extract_fit_summary(result: Any, fit_meta: dict[str, Any]) -> dict[str, Any
         return {"error": str(exc)}
 
 
+def _sorted_group_ids(values: list) -> list:
+    """Stable JSON-safe ordering of group IDs.
+
+    Plain ``sorted()`` for homogeneous types (preserves the existing
+    public output semantics for normal group IDs); a type-aware fallback
+    only when mixed int/str values would otherwise raise TypeError.
+    """
+    try:
+        return sorted(values)
+    except TypeError:
+        return sorted(values, key=lambda v: (type(v).__name__, str(v)))
+
+
 # ===================================================================
 # Validation report helper
 # ===================================================================
@@ -2045,14 +2058,22 @@ def _build_validation_report(
     blocking = [i for i in issues if i.get("severity") == "blocking"]
     valid = len(blocking) == 0
 
-    groups_col = df[grouping].dropna().unique() if grouping in df.columns else []
+    # Group IDs are normalized to a plain Python list.  The grouping
+    # column may be missing (early gates return before _validate_grouping
+    # runs), all-NA, or single-valued — every case must produce a stable
+    # structured report instead of an exception.
+    if grouping in df.columns:
+        group_values = df[grouping].dropna().unique().tolist()
+    else:
+        group_values = []
+    group_ids = _sorted_group_ids(group_values)
 
     report: dict[str, Any] = {
         "valid": valid,
         "issues": issues,
         "observation_count": len(df),
-        "group_count": len(groups_col),
-        "group_ids": sorted(groups_col.tolist())[:50],
+        "group_count": len(group_ids),
+        "group_ids": group_ids[:50],
     }
 
     if excluded_synthesis_ids:
