@@ -17,6 +17,7 @@ import pandas as pd
 import pytest
 
 from scistat_skill.batch_check import build_model_observation_table
+from scistat_skill.cli import main
 from scistat_skill.mixed import (
     FIT_CONVERGED,
     ISSUE_RANK_DEFICIENT,
@@ -1457,3 +1458,165 @@ class TestSmallGroupWarning:
                 msg = issue["message"].lower()
                 assert "invalid" not in msg
                 assert "conservative heuristic" in issue["message"] or "unstable" in issue["message"]
+
+
+# ===================================================================
+# F1 — Formula-based nested model comparison (P1-2 regression hardening)
+# ===================================================================
+
+
+def _make_longitudinal_interaction_data(seed=11) -> pd.DataFrame:
+    """10 samples x 3 time points; treatment assigned between samples;
+    true treatment-by-time interaction present."""
+    rng = np.random.RandomState(seed)
+    rows = []
+    for s in range(10):
+        trt = "Control" if s % 2 == 0 else "Treatment"
+        b0 = rng.normal(0, 1.5)
+        for t in (0.0, 1.0, 7.0):
+            rows.append({
+                "sample_id": f"S{s}",
+                "treatment": trt,
+                "time": t,
+                "response": (
+                    10.0 + b0 + 1.0 * t
+                    + 2.5 * (trt == "Treatment") * t + rng.normal(0, 1.0)
+                ),
+            })
+    return pd.DataFrame(rows)
+
+
+def _make_nested_unit_data(n_synth=4, n_samples_per=2, seed=7) -> pd.DataFrame:
+    """4 synthesis batches x 2 samples x 2 technical repeats; treatment
+    assigned at synthesis level."""
+    rng = np.random.RandomState(seed)
+    rows = []
+    for s in range(n_synth):
+        for smp in range(n_samples_per):
+            for _ in range(2):
+                trt = "A" if s % 2 == 0 else "B"
+                rows.append({
+                    "synthesis_id": f"Syn{s}",
+                    "sample_id": f"Syn{s}-S{smp}",
+                    "treatment": trt,
+                    "BET": 10.0 + (trt == "B") * 3.0 + rng.normal(0, 1.0),
+                })
+    return pd.DataFrame(rows)
+
+
+def test_f1_formula_interaction_nested_comparison():
+    """full: response ~ treatment * time; reduced: response ~ treatment + time.
+    Must succeed with df_difference == 1, LR == 2*(LL_full-LL_reduced),
+    finite p-value, ML (not REML), same random structure."""
+    df = _make_longitudinal_interaction_data()
+    full = "response ~ treatment * time"
+    reduced = "response ~ treatment + time"
+    comp = compare_nested_fixed_effect_models(
+        df, response="response",
+        fixed_effects_full=["treatment", "time"],
+        fixed_effects_reduced=["treatment", "time"],
+        random_effects=["1"], grouping="sample_id",
+        formula_full=full, formula_reduced=reduced,
+    )
+    assert comp["comparison_valid"]
+    assert comp["lr_df"] == 1
+    ll_full = comp["full_model"]["fit_summary"]["log_likelihood"]
+    ll_reduced = comp["reduced_model"]["fit_summary"]["log_likelihood"]
+    assert comp["lr_statistic"] == pytest.approx(2 * (ll_full - ll_reduced), abs=1e-6)
+    assert comp["lr_pvalue"] is not None
+    assert math.isfinite(comp["lr_pvalue"])
+    # REML must never be used for fixed-effect LRT
+    assert comp["full_model"]["fit_summary"]["likelihood_method"] == "ML"
+    assert comp["reduced_model"]["fit_summary"]["likelihood_method"] == "ML"
+    # Both models use the exact formulas requested
+    assert comp["full_model"]["fit_meta"]["formula"] == full
+    assert comp["reduced_model"]["fit_meta"]["formula"] == reduced
+    # Strict JSON — no NaN / Infinity anywhere
+    json.dumps(comp, allow_nan=False)
+
+
+def test_f1_formula_compare_non_nested_blocks():
+    """Non-nested formulas must block with MODELS_NOT_NESTED, not fit."""
+    df = _make_longitudinal_interaction_data()
+    comp = compare_nested_fixed_effect_models(
+        df, response="response",
+        fixed_effects_full=["treatment"],
+        fixed_effects_reduced=["time"],
+        random_effects=["1"], grouping="sample_id",
+        formula_full="response ~ treatment",
+        formula_reduced="response ~ time",
+    )
+    assert not comp["comparison_valid"]
+    assert "MODELS_NOT_NESTED" in {i["code"] for i in comp["issues"]}
+    assert comp["lr_statistic"] is None
+
+
+def test_cli_mixed_formula_compare(tmp_path):
+    """CLI: mixed --formula ... --reduced-formula ... --compare."""
+    df = _make_longitudinal_interaction_data()
+    path = tmp_path / "long.csv"
+    df.to_csv(path, index=False)
+    out = tmp_path / "comp.json"
+    rc = main([
+        "mixed", str(path),
+        "--response", "response",
+        "--formula", "response ~ treatment * time",
+        "--reduced-formula", "response ~ treatment + time",
+        "--random-effects", "1",
+        "--grouping", "sample_id",
+        "--compare",
+        "--output", str(out),
+    ])
+    assert rc == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["comparison_valid"]
+    assert payload["lr_df"] == 1
+    assert payload["lr_pvalue"] is not None
+    json.dumps(payload, allow_nan=False)
+
+
+def test_cli_mixed_explicit_eu_wins_and_records_provenance(tmp_path):
+    """CLI: --experimental-unit wins over --synthesis; provenance records
+    the grouping source."""
+    df = _make_nested_unit_data()
+    path = tmp_path / "nested.csv"
+    df.to_csv(path, index=False)
+    out = tmp_path / "fit.json"
+    rc = main([
+        "mixed", str(path),
+        "--response", "BET",
+        "--fixed-effects", "treatment",
+        "--random-effects", "1",
+        "--synthesis", "synthesis_id",
+        "--experimental-unit", "sample_id",
+        "--output", str(out),
+    ])
+    assert rc == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["fitted"]
+    prov = payload["experimental_unit_provenance"]
+    assert prov["source"] == "explicit_column"
+    assert prov["experimental_unit_column"] == "sample_id"
+    assert prov["synthesis_column"] == "synthesis_id"
+
+
+def test_cli_mixed_synthesis_only_provenance(tmp_path):
+    """CLI: --synthesis alone keeps the legacy path with provenance."""
+    df = _make_nested_unit_data()
+    path = tmp_path / "nested.csv"
+    df.to_csv(path, index=False)
+    out = tmp_path / "fit2.json"
+    rc = main([
+        "mixed", str(path),
+        "--response", "BET",
+        "--fixed-effects", "treatment",
+        "--random-effects", "1",
+        "--synthesis", "synthesis_id",
+        "--output", str(out),
+    ])
+    assert rc == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["fitted"]
+    prov = payload["experimental_unit_provenance"]
+    assert prov["source"] == "synthesis_column"
+    assert prov["synthesis_column"] == "synthesis_id"

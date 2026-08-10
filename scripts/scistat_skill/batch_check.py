@@ -67,6 +67,10 @@ _TREATMENT_CANDIDATES = [
 _BATCH_CANDIDATES = [
     "batch", "batch_id", "lot", "reagent_lot", "processing_batch",
     "date", "run", "plate", "reactor",
+    # Batch/block-like metadata.  A column named "synthesis_batch" is a
+    # container, NOT an automatic experimental unit — a name containing
+    # "synthesis" must never force the unit definition.
+    "synthesis_batch", "experimental_batch", "block", "block_id",
 ]
 _SYNTHESIS_CANDIDATES = [
     "synthesis_id", "synthesis", "synth_id", "batch_id",
@@ -76,6 +80,8 @@ _INSTRUMENT_CANDIDATES = ["instrument", "device", "machine", "instrument_id"]
 _OBSERVATION_LEVEL_CANDIDATES = [
     "time_point", "time", "day", "hour", "cycle", "measurement_id",
     "measurement", "meas_id", "run_id",
+    # Time/occasion-like names allowed to vary within an experimental unit
+    "storage_day", "storage_time", "elapsed_day", "elapsed_time",
 ]
 
 
@@ -90,6 +96,48 @@ def _guess_column(df: pd.DataFrame, candidates: list[str]) -> str | None:
 # ===================================================================
 # Public API
 # ===================================================================
+
+
+def _build_blocked_report(
+    df: pd.DataFrame,
+    factor_name: str,
+    nuisance_name: str,
+    ind_status: str,
+    ind_source: str,
+    all_issues: list[dict[str, Any]],
+    consistency_issues: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build the report returned when unit-level consistency blocks diagnostics.
+
+    The proposed experimental unit is incompatible with the factor/nuisance
+    assignment.  No representative-row deduplication, no cross-tab, and no
+    confounding classification are produced: every diagnostic that depends
+    on the invalid unit definition is left null so the Agent cannot read a
+    fabricated design verdict.
+    """
+    return {
+        "experimental_unit_count": None,
+        "observation_count": len(df),
+        "factor": factor_name,
+        "nuisance_variable": nuisance_name,
+        "factor_levels": None,
+        "nuisance_levels": None,
+        "cross_tab": None,
+        "empty_cells": None,
+        "empty_cell_count": None,
+        "coverage": None,
+        "balance_summary": None,
+        "confounding_classification": None,
+        "identifiability": {"treatment_effect_identifiable": None},
+        "diagnostic_evaluable": False,
+        "experimental_unit_consistency": {
+            "valid": False,
+            "issues": consistency_issues,
+        },
+        "issues": all_issues,
+        "independence_status": ind_status,
+        "independence_status_source": ind_source,
+    }
 
 
 def check_batch_confounding(
@@ -193,6 +241,27 @@ def check_batch_confounding(
         df, factor_col, nuisance_col, synth_col, eu_col,
         obs_level_cols, factor_name, nuisance_name,
     )
+
+    # --- Step 1b: Blocking consistency issues STOP diagnostics ---
+    # A proposed experimental unit inside which the factor/nuisance
+    # assignment varies is scientifically invalid for cross-tabulation.
+    # Deduplicating to a representative row would fabricate a design that
+    # does not exist — the outcome would depend on row order.
+    if not consistency_valid:
+        blocking_issue = {
+            "code": "EXPERIMENTAL_UNIT_INCOMPATIBLE_WITH_ASSIGNMENT",
+            "severity": "blocking",
+            "message": (
+                "The proposed experimental unit is incompatible with the "
+                "factor/nuisance assignment. The unit may be too coarse. "
+                "Resolve the scientific experimental unit before "
+                "interpreting confounding."
+            ),
+        }
+        return _build_blocked_report(
+            df, factor_name, nuisance_name, ind_status, ind_source,
+            consistency_issues + [blocking_issue], consistency_issues,
+        )
 
     # --- Step 2: Build diagnostic experimental-unit table ---
     eu_df = _build_experimental_unit_table(df, synth_col, eu_col)
@@ -563,34 +632,38 @@ def _check_factor_nuisance(
     nuisance_levels_raw = sorted(clean[nuisance_col].dropna().unique().tolist())
 
     # --- Build cross-tab (experimental-unit counts per cell) ---
+    # Keys are STRINGS for both axes.  Level values may be numeric (e.g.
+    # storage_day as a factor); the classification / identifiability
+    # engines index cross_tab with str() keys, so raw types would make
+    # the diagnostics KeyError or, worse, silently skip cells.
     cross_tab: dict[str, dict[str, int]] = {}
     for fl in factor_levels_raw:
-        cross_tab[fl] = {}
+        cross_tab[str(fl)] = {}
         for nl in nuisance_levels_raw:
             count = int(((clean[factor_col] == fl) & (clean[nuisance_col] == nl)).sum())
-            cross_tab[fl][nl] = count
+            cross_tab[str(fl)][str(nl)] = count
 
     # --- Empty cells ---
     empty_cells: list[dict[str, str]] = []
     for fl in factor_levels_raw:
         for nl in nuisance_levels_raw:
-            if cross_tab[fl][nl] == 0:
-                empty_cells.append({"factor_level": fl, "nuisance_level": nl})
+            if cross_tab[str(fl)][str(nl)] == 0:
+                empty_cells.append({"factor_level": str(fl), "nuisance_level": str(nl)})
 
     # --- Coverage ---
     factor_coverage: dict[str, list[str]] = {}
     for fl in factor_levels_raw:
-        factor_coverage[fl] = sorted([
-            nl for nl in nuisance_levels_raw if cross_tab[fl][nl] > 0
+        factor_coverage[str(fl)] = sorted([
+            str(nl) for nl in nuisance_levels_raw if cross_tab[str(fl)][str(nl)] > 0
         ])
     nuisance_coverage: dict[str, list[str]] = {}
     for nl in nuisance_levels_raw:
-        nuisance_coverage[nl] = sorted([
-            fl for fl in factor_levels_raw if cross_tab[fl][nl] > 0
+        nuisance_coverage[str(nl)] = sorted([
+            str(fl) for fl in factor_levels_raw if cross_tab[str(fl)][str(nl)] > 0
         ])
 
     # --- Balance summary ---
-    cell_counts = [cross_tab[fl][nl] for fl in factor_levels_raw for nl in nuisance_levels_raw]
+    cell_counts = [cross_tab[str(fl)][str(nl)] for fl in factor_levels_raw for nl in nuisance_levels_raw]
     nonzero_cell_counts = [c for c in cell_counts if c > 0]
     min_per_cell = min(nonzero_cell_counts) if nonzero_cell_counts else 0
     max_per_cell = max(nonzero_cell_counts) if nonzero_cell_counts else 0
@@ -632,7 +705,7 @@ def _check_factor_nuisance(
             "nuisance_coverage": nuisance_coverage,
         },
         "balance_summary": {
-            "cell_counts": [[cross_tab[fl][nl] for nl in nuisance_levels_raw] for fl in factor_levels_raw],
+            "cell_counts": [[cross_tab[str(fl)][str(nl)] for nl in nuisance_levels_raw] for fl in factor_levels_raw],
             "min_per_cell": min_per_cell,
             "max_per_cell": max_per_cell,
             "imbalance_ratio": round(imbalance_ratio, 2) if imbalance_ratio != float("inf") else None,
@@ -640,6 +713,7 @@ def _check_factor_nuisance(
         },
         "confounding_classification": classification,
         "identifiability": identifiability,
+        "diagnostic_evaluable": True,
         "issues": issues,
         "independence_status": independence_status,
     }

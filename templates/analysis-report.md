@@ -13,10 +13,10 @@
 
 ## 3. Data quality
 
-- Missing values:
+- Missing values (for repeated measures: MAR assumption + missing unit/timepoint IDs when LMM was used):
 - Failed experiments:
 - Duplicate/repeated identifiers:
-- Potential outliers/influential observations:
+- Potential outliers/influential observations (structured pattern vs measurement-error judgment — both directions need provenance):
 - Design limitations/confounding:
 
 ## 4. Analysis plan

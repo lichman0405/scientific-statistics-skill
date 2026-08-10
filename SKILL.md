@@ -103,6 +103,22 @@ This produces:
 **Key semantic**: observation count ≠ independent sample size.
 2 synthesis batches × 3 BET measurements = 2 experimental units + 6 technical replicates.
 
+**Explicit experimental-unit override**: when treatment is assigned below
+the synthesis level (e.g. at sample level), declare it explicitly:
+
+```bash
+python scripts/scistat.py hierarchy DATA_FILE \
+  --synthesis-column synthesis_batch --sample-column sample_id \
+  --experimental-unit-column sample_id --output hierarchy.json
+```
+
+The override makes Python use the declared column structurally
+(`experimental_unit_count` = unique declared units; the synthesis batch is
+kept as upper-level container metadata, not independent n). **Structural
+identification is not proof of scientific independence**: units are
+reported as `assumed` unless provenance confirms them. Do not silently
+equate a finer grouping column with a confirmed independent unit.
+
 For MOF/materials data, explicitly determine whether rows represent:
 
 - independent synthesis batches;
@@ -153,6 +169,17 @@ confounded design.
 **Key principle**: Batch diagnostics operate on experimental units, not
 technical measurements. 2 syntheses × 10 measurements = 2 units in the
 cross-tab.
+
+**Invalid experimental unit stops diagnostics**: when
+`INCONSISTENT_FACTOR_WITHIN_EXPERIMENTAL_UNIT` or
+`INCONSISTENT_NUISANCE_WITHIN_EXPERIMENTAL_UNIT` is reported, the proposed
+unit is incompatible with the factor/nuisance assignment. The output is
+`diagnostic_evaluable: false` with `confounding_classification: null` —
+no representative-row deduplication, no cross-tab, no COMPLETE/PARTIAL/
+NO_APPARENT verdict, regardless of row order. Resolve the scientific
+experimental unit before interpreting confounding (the unit may be too
+coarse — a sample/specimen-level unit may be appropriate, but Python never
+decides that automatically).
 
 Propagate independence status from hierarchy:
 ```bash
@@ -279,7 +306,15 @@ and explicitly separate *what the data support* from *what the data do not
 establish*. Prohibited shortcuts:
 
 - `p > 0.05` is not evidence of equivalence;
-- a statistical outlier flag is not evidence of measurement error;
+- a statistical outlier flag is not evidence of measurement error — and a
+  structured time/group pattern does not prove the reverse either: without
+  external QC or provenance, the analysis cannot establish whether
+  measurement error is absent, so structured outliers are retained/reviewed,
+  not declared "real variation" or "measurement error";
+- `baseline p > 0.05` + balanced groups + treatment represented within
+  batches do not alone reach a causal (L4) claim — without documented
+  assignment/randomization provenance, default to adjusted/conditional (L3)
+  inference;
 - an adjusted association is not causal proof;
 - an in-sample fit is not validation.
 
@@ -309,6 +344,17 @@ python scripts/scistat.py mixed data.csv --response BET \
 python scripts/scistat.py mixed data.csv --response BET \
   --fixed-effects treatment temperature --random-effects 1 \
   --compare --reduced-fixed-effects treatment
+
+# Compare interaction models via formulas (ML; same random structure)
+python scripts/scistat.py mixed data.csv --response BET \
+  --formula 'BET ~ treatment * storage_day' \
+  --reduced-formula 'BET ~ treatment + storage_day' \
+  --random-effects 1 --grouping sample_id --compare
+
+# Explicit experimental-unit column (wins over --synthesis)
+python scripts/scistat.py mixed data.csv --response BET \
+  --fixed-effects treatment --random-effects 1 \
+  --experimental-unit sample_id --synthesis synthesis_id
 
 # Use ML instead of REML
 python scripts/scistat.py mixed data.csv --response BET \
@@ -550,7 +596,12 @@ Before finalizing any analysis, verify:
 - [ ] duplicated target × rater cells resolved explicitly, not averaged away;
 - [ ] failed-synthesis exclusion provenance reported when a status column exists;
 - [ ] claim strength of each interpretation matches what the design and evidence support (Claim Ladder);
-- [ ] "what the data support" vs "what the data do not establish" are separated.
+- [ ] "what the data support" vs "what the data do not establish" are separated;
+- [ ] proposed experimental unit is consistent with factor assignment (no INCONSISTENT_* blocking issue left unresolved);
+- [ ] explicit experimental-unit override was used when treatment varies below batch level;
+- [ ] continuous-time coefficients are described as model-based linear summaries (not "daily decrease of X" from a numeric slope alone);
+- [ ] missing repeated observations and the MAR caveat reached the final report (with missing unit/timepoint IDs);
+- [ ] structured outliers were retained/reviewed without being declared measurement errors or non-errors without provenance.
 
 ## Development and extension
 

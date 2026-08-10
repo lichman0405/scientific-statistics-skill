@@ -61,6 +61,16 @@ provenance / QC evidence.
 **Hard sentence: Statistical extremeness is not evidence of measurement
 error.**
 
+The converse is equally prohibited: a structured time/group pattern in the
+extreme observations does not prove they are "real variation rather than
+measurement error". Without external QC or provenance, the analysis cannot
+establish whether measurement error is absent. Preferred:
+
+> "The observations form a structured time/group pattern and therefore
+> should not be deleted solely by an outlier rule. Without external QC or
+> provenance, the analysis cannot establish whether measurement error is
+> absent."
+
 Default behavior for statistical anomalies:
 
 1. **flag** the observation;
@@ -83,6 +93,12 @@ on successes must not be promoted to an unconditional treatment effect.
 Preferred: *"No substantial baseline imbalance in this response was
 observed."* Only call the design "randomized" when real experimental
 provenance establishes randomization.
+
+Combined evidence is still not enough on its own: `baseline p > 0.05` +
+balanced group sizes + treatment represented within batches do not
+together reach a causal (L4) claim. If assignment/randomization provenance
+is not recorded, the default claim level is adjusted/conditional (L3), with
+the attribution limitation stated.
 
 ### F. Singular random-effects model ≠ absence of biological variation
 
@@ -187,6 +203,18 @@ Do not infer "matched design", "randomized design", "intentional blocking",
 or "successful calibration protocol" from a CSV alone. Distinguish observed
 data structure from experimental design intent / provenance — the latter
 must come from metadata or the user.
+
+### P. Invalid experimental unit stops downstream design claims
+
+When the proposed experimental unit is incompatible with the factor/
+nuisance assignment (factor or nuisance varies within the declared unit),
+do not continue confounding classification from a deduplicated
+representative row — that fabrication lets row order decide the result.
+Batch-check returns `diagnostic_evaluable: false` with a null
+confounding classification. The scientific response is to resolve the
+experimental-unit definition first; a finer unit (sample/specimen) may be
+appropriate, but only scientific design judgment decides that — Python
+never auto-promotes a column to the experimental unit.
 
 ## Risky → Preferred wording
 
