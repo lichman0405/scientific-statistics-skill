@@ -621,6 +621,17 @@ def _formula_lhs(formula: str) -> str | None:
     return formula.split("~", 1)[0].strip()
 
 
+def formula_fixed_effect_terms(formula: str) -> list[str]:
+    """Return the RHS fixed-effect terms of an R-style formula.
+
+    Exposed for CLI routing so pre-fit validation (predictor column
+    existence, constant predictors, complete-case rows) uses the SAME
+    predictor set as the actual formula fit — a formula-only invocation
+    must never validate an empty fixed-effects list.
+    """
+    return _formula_rhs_terms(formula, "")
+
+
 def _formula_rhs_terms(formula: str, response: str) -> list[str]:
     """Split an R-style formula into its fixed-effect terms on the RHS.
 
@@ -764,6 +775,32 @@ def compare_nested_fixed_effect_models(
         raw_cols_full = [c for term in terms_full for c in _formula_term_columns(term)]
         raw_cols_reduced = [c for term in terms_reduced for c in _formula_term_columns(term)]
         fit_cols = [response, grouping] + sorted(set(raw_cols_full + raw_cols_reduced))
+
+        # Validate required columns BEFORE dropna — a missing grouping /
+        # response / predictor name must produce a structured blocked
+        # comparison, never a KeyError.
+        missing_cols = sorted(set(fit_cols) - set(df.columns))
+        if missing_cols:
+            issues.append({
+                "code": "MISSING_MODEL_COLUMNS",
+                "severity": "blocking",
+                "message": (
+                    f"Required model columns missing from data: {missing_cols}. "
+                    f"Required: {sorted(fit_cols)}. "
+                    f"No fallback to another experimental unit is applied."
+                ),
+                "missing_columns": missing_cols,
+            })
+            return _sanitize_json_value({
+                "comparison_valid": False,
+                "full_model": None,
+                "reduced_model": None,
+                "lr_statistic": None,
+                "lr_df": None,
+                "lr_pvalue": None,
+                "issues": issues,
+            })
+
         fit_df = df.dropna(subset=fit_cols).copy()
 
         nesting_issue = _nested_formula_check(fit_df, formula_full, formula_reduced)
@@ -804,6 +841,29 @@ def compare_nested_fixed_effect_models(
         }
     else:
         # --- Legacy list-based mode ---
+        # Defensive: public callers may pass None (e.g. optional CLI
+        # flags); never let set(None) raise TypeError.
+        if fixed_effects_full is None or fixed_effects_reduced is None:
+            issues.append({
+                "code": "MISSING_FIXED_EFFECTS_SPEC",
+                "severity": "blocking",
+                "message": (
+                    f"Fixed-effects specification incomplete: "
+                    f"fixed_effects_full={fixed_effects_full!r}, "
+                    f"fixed_effects_reduced={fixed_effects_reduced!r}. "
+                    f"Both the full and reduced fixed-effects lists are "
+                    f"required for list-based nested comparison."
+                ),
+            })
+            return _sanitize_json_value({
+                "comparison_valid": False,
+                "full_model": None,
+                "reduced_model": None,
+                "lr_statistic": None,
+                "lr_df": None,
+                "lr_pvalue": None,
+                "issues": issues,
+            })
         if not set(fixed_effects_reduced) < set(fixed_effects_full):
             return _sanitize_json_value({
                 "comparison_valid": False,

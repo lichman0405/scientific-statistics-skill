@@ -3,14 +3,23 @@ from __future__ import annotations
 import argparse
 import sys
 
-from .batch_check import check_batch_confounding, build_model_observation_table
+from .batch_check import (
+    build_model_observation_table,
+    check_batch_confounding,
+    experimental_unit_column_issue,
+)
 from .compare import compare_multiple, compare_two_independent, compare_two_paired
 from .correlation import correlate
 from .descriptive import summarize
 from .hierarchy import from_dataframe as hierarchy_from_dataframe
 from .hierarchy import validate as hierarchy_validate
 from .io import load_table
-from .mixed import compare_nested_fixed_effect_models, fit_mixed_model, validate_mixed_model_spec
+from .mixed import (
+    compare_nested_fixed_effect_models,
+    fit_mixed_model,
+    formula_fixed_effect_terms,
+    validate_mixed_model_spec,
+)
 from .plots import group_plot, scatter_plot
 from .qc import inspect_dataframe
 from .regression import ols_regression
@@ -234,6 +243,25 @@ def _handle_mixed(args) -> dict:
 
     synthesis_column = getattr(args, "synthesis_column", None)
     experimental_unit_column = getattr(args, "experimental_unit_column", None)
+    formula = getattr(args, "formula", None)
+
+    # An explicitly declared experimental-unit column must exist.  A typo
+    # must never silently fall back to --synthesis or row pseudo-units,
+    # and never record fake "explicit_column" provenance.
+    eu_issue = experimental_unit_column_issue(df, experimental_unit_column)
+    if eu_issue is not None:
+        return {
+            "error": eu_issue["code"],
+            "fitted": False,
+            "fit_status": "blocked",
+            "issues": [eu_issue],
+        }
+
+    # When --formula is given without --fixed-effects, derive the
+    # validation terms from the formula RHS so pre-fit validation
+    # (predictor existence, constant predictors, complete-case rows) uses
+    # the same predictors as the actual formula fit.
+    formula_terms = formula_fixed_effect_terms(formula) if formula else []
 
     # Build model observation table when synthesis or an explicit
     # experimental-unit column is provided.  Explicit wins: it takes
@@ -270,7 +298,7 @@ def _handle_mixed(args) -> dict:
         payload = validate_mixed_model_spec(
             df,
             response=args.response,
-            fixed_effects=args.fixed_effects,
+            fixed_effects=args.fixed_effects or formula_terms,
             random_effects=args.random_effects,
             grouping=args.grouping,
             independence_status=args.independence_status,
@@ -280,7 +308,7 @@ def _handle_mixed(args) -> dict:
     elif args.compare:
         reduced_formula = getattr(args, "reduced_formula", None)
         if reduced_formula:
-            if args.formula is None:
+            if formula is None:
                 return {
                     "error": "--reduced-formula requires --formula",
                     "hint": "Provide the full formula for nested comparison.",
@@ -293,13 +321,18 @@ def _handle_mixed(args) -> dict:
                 random_effects=args.random_effects,
                 grouping=args.grouping,
                 independence_status=args.independence_status,
-                formula_full=args.formula,
+                formula_full=formula,
                 formula_reduced=reduced_formula,
             )
         elif args.reduced_fixed_effects is None:
             return {
                 "error": "--compare requires --reduced-fixed-effects or --reduced-formula",
                 "hint": "Specify the reduced model for nested comparison.",
+            }
+        elif not args.fixed_effects:
+            return {
+                "error": "--compare with --reduced-fixed-effects requires --fixed-effects",
+                "hint": "Provide the full model's fixed effects for list-based comparison.",
             }
         else:
             payload = compare_nested_fixed_effect_models(
@@ -312,7 +345,7 @@ def _handle_mixed(args) -> dict:
                 independence_status=args.independence_status,
             )
     else:
-        if not args.fixed_effects and not args.formula:
+        if not args.fixed_effects and not formula:
             return {
                 "error": "--fixed-effects or --formula is required",
                 "hint": "Specify fixed effects as column names or an R-style formula.",
@@ -320,11 +353,11 @@ def _handle_mixed(args) -> dict:
         payload = fit_mixed_model(
             df,
             response=args.response,
-            fixed_effects=args.fixed_effects or [],
+            fixed_effects=args.fixed_effects or formula_terms,
             random_effects=args.random_effects,
             grouping=args.grouping,
             reml=not args.no_reml,
-            formula=args.formula,
+            formula=formula,
             independence_status=args.independence_status,
             random_slope=args.random_slope,
             status_column=getattr(args, "status_column", None),

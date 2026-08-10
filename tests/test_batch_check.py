@@ -1577,3 +1577,40 @@ def test_d3_stable_operator_diagnostic_works():
     assert op["diagnostic_evaluable"] is True
     assert op["cross_tab"] is not None
     assert op["confounding_classification"] is not None
+
+
+# ===================================================================
+# G2 — Explicit experimental-unit column must exist (review fix)
+# ===================================================================
+
+
+def test_g2_explicit_eu_column_missing_blocks_python_api():
+    """An explicitly declared experimental-unit column that is missing
+    must block — never fall back to synthesis or row pseudo-units."""
+    from scistat_skill.batch_check import (
+        build_model_observation_table,
+        experimental_unit_column_issue,
+    )
+
+    df = pd.DataFrame({
+        "synthesis_id": ["S1", "S1", "S2"],
+        "treatment": ["A", "A", "B"],
+    })
+    issue = experimental_unit_column_issue(df, "sampl_id")
+    assert issue is not None
+    assert issue["code"] == "EXPERIMENTAL_UNIT_COLUMN_NOT_FOUND"
+    assert issue["severity"] == "blocking"
+    # Missing explicit column + valid synthesis → still blocked, no fallback
+    with pytest.raises(ValueError):
+        build_model_observation_table(
+            df, experimental_unit_column="sampl_id", synthesis_column="synthesis_id",
+        )
+    # Missing explicit column + no synthesis → blocked, no row pseudo-units
+    with pytest.raises(ValueError):
+        build_model_observation_table(df, experimental_unit_column="sampl_id")
+    # Valid explicit column works normally
+    out = build_model_observation_table(df, experimental_unit_column="synthesis_id")
+    assert list(out["experimental_unit_id"]) == ["S1", "S1", "S2"]
+    # experimental_unit_column=None keeps the legacy synthesis fallback
+    out2 = build_model_observation_table(df, synthesis_column="synthesis_id")
+    assert list(out2["experimental_unit_id"]) == ["S1", "S1", "S2"]

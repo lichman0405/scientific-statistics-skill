@@ -555,6 +555,31 @@ def _build_experimental_unit_table(
     return df.copy()
 
 
+def experimental_unit_column_issue(
+    df: pd.DataFrame,
+    experimental_unit_column: str | None,
+) -> dict[str, Any] | None:
+    """Blocking issue when an EXPLICITLY declared experimental-unit column
+    is missing from the data; None when present (or not declared).
+
+    An explicitly declared experimental unit must exist.  It is never
+    silently replaced by a synthesis column or row pseudo-units.
+    """
+    if experimental_unit_column is None or experimental_unit_column in df.columns:
+        return None
+    return {
+        "code": "EXPERIMENTAL_UNIT_COLUMN_NOT_FOUND",
+        "severity": "blocking",
+        "message": (
+            f"Explicit experimental-unit column '{experimental_unit_column}' "
+            f"not found in data. Available columns: {list(df.columns)}. "
+            f"An explicitly declared experimental unit must exist — no "
+            f"fallback to synthesis or row pseudo-units is applied."
+        ),
+        "declared_column": experimental_unit_column,
+    }
+
+
 def build_model_observation_table(
     df: pd.DataFrame,
     *,
@@ -578,12 +603,23 @@ def build_model_observation_table(
     experimental_unit_column : str, optional
         Explicit experimental-unit column.  Takes precedence.
 
+    Raises
+    ------
+    ValueError
+        When ``experimental_unit_column`` is provided but missing from
+        the data.  An explicit declaration is a hard contract: it never
+        falls back to the synthesis column or to row pseudo-units.
+
     Returns
     -------
     pd.DataFrame
         The full observation table with an ``experimental_unit_id``
         column added (or the existing one preserved).
     """
+    issue = experimental_unit_column_issue(df, experimental_unit_column)
+    if issue is not None:
+        raise ValueError(issue["message"])
+
     result = df.copy()
 
     if experimental_unit_column and experimental_unit_column in result.columns:
@@ -591,7 +627,9 @@ def build_model_observation_table(
     elif synthesis_column and synthesis_column in result.columns:
         result["experimental_unit_id"] = result[synthesis_column]
     else:
-        # Fallback: use row index as pseudo-unit (with warning in docs)
+        # Fallback: use row index as pseudo-unit (with warning in docs).
+        # Reached ONLY when no explicit experimental-unit column was
+        # declared (experimental_unit_column is None).
         result["experimental_unit_id"] = [f"row_{i}" for i in range(len(result))]
 
     return result
