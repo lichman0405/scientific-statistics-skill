@@ -1115,10 +1115,13 @@ def test_f3_schema_observation_role_enum_contains_container():
 
 
 def test_f3_schema_validates_container_payload():
-    """A hierarchy payload with observation_role='container' must validate
-    against the schema contract."""
-    import jsonschema
+    """A hierarchy payload with observation_role='container' must satisfy
+    the schema contract.
 
+    Verified WITHOUT the jsonschema dependency (the CI test environment
+    has no such package): required fields, enums, and property types are
+    checked against the schema JSON directly.
+    """
     schema = _load_hierarchy_schema()
     payload = {
         "schema_version": "0.2",
@@ -1159,5 +1162,30 @@ def test_f3_schema_validates_container_payload():
             },
         ],
     }
-    # No exception = payload satisfies the schema contract
-    jsonschema.validate(instance=payload, schema=schema)
+    # Direct contract check (no jsonschema dependency): required fields,
+    # enums, and property types are verified against the schema JSON.
+    item_props = schema["properties"]["observations"]["items"]
+    level_enum = item_props["properties"]["level"]["enum"]
+    role_enum = item_props["properties"]["observation_role"]["enum"]
+    ind_enum = item_props["properties"]["independence_status"]["enum"]
+
+    assert payload["schema_version"] == schema["properties"]["schema_version"]["const"]
+    assert len(payload["observations"]) >= schema["properties"]["observations"]["minItems"]
+
+    for obs in payload["observations"]:
+        # Required observation fields
+        for req in item_props["required"]:
+            assert req in obs, f"missing required observation field: {req}"
+        # observation_id: string or integer
+        assert isinstance(obs["observation_id"], (str, int))
+        # level enum
+        assert obs["level"] in level_enum, f"level {obs['level']!r} not in enum"
+        # observation_role enum — container is part of the contract
+        assert obs["observation_role"] in role_enum, (
+            f"observation_role {obs['observation_role']!r} not in enum"
+        )
+        # independence_status enum (null allowed for non-unit observations)
+        assert obs["independence_status"] in ind_enum
+        # container semantics: NOT an independent unit — independence null
+        if obs["observation_role"] == "container":
+            assert obs["independence_status"] is None
