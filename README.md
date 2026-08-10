@@ -186,9 +186,8 @@ The normal test suite does not require Pingouin (development-oracle only). See [
 
 ## Version
 
-Current stable tagged release: **v0.2.0**.
+Latest release: **v0.2.1**.
 
-v0.2.1 is the current patch-release candidate (SciPy 1.15 / Python 3.10
-compatibility). The `main` branch may contain post-release documentation,
-CI, and maintenance changes beyond the latest release snapshot.
-Development branches are not stable releases.
+The `main` branch may contain post-release documentation, CI, and
+maintenance changes beyond the latest tagged release. Development
+branches are not stable releases.
