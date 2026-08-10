@@ -1,19 +1,30 @@
 # Changelog
 
-## Unreleased — post-release maintenance (candidate v0.2.1)
+## 0.2.1 — 2026-08-10
 
-- **Python 3.10 / SciPy 1.15 compatibility fix**: the classical one-way
-  ANOVA path in `compare.py` no longer passes `equal_var=True` to
-  `scipy.stats.f_oneway`. That keyword was added in SciPy 1.16, while the
-  declared dependency contract is `scipy>=1.15` — Python 3.10 resolves
-  SciPy 1.15.x, where the call raised `TypeError`. Classical ANOVA is
-  equal-variance ANOVA by default, so **no statistical semantics changed**;
-  the standard equal-variance `f_oneway` behavior is retained.
+### Fixed
+
+- **Python 3.10 / SciPy 1.15 classical ANOVA compatibility**: the
+  classical one-way ANOVA path in `compare.py` no longer passes
+  `equal_var=True` to `scipy.stats.f_oneway`. That keyword was added in
+  SciPy 1.16, while the declared dependency contract is `scipy>=1.15` —
+  Python 3.10 resolves SciPy 1.15.x, where the call raised `TypeError`.
+- Removed the redundant keyword from the standard `scipy.stats.f_oneway`
+  call; **no statistical semantics changed** — classical ANOVA continues
+  to use the standard equal-variance `f_oneway` behavior (equal variance
+  is the function's default).
 - Regression test `test_classical_anova_compatible_with_scipy_1_15_f_oneway`
-  simulates the SciPy 1.15 signature and asserts the classical ANOVA path
-  runs with identical numbers to the plain equal-variance call.
-- This fix is post-release maintenance and was **not** part of the
-  `v0.2.0` tag.
+  protects the SciPy 1.15 compatibility contract.
+
+### Documentation / infrastructure
+
+- README v0.2 productization (human/developer-focused rewrite)
+- Agent Skill UX cleanup (SKILL.md phase narrative removed, UX audit added)
+- GitHub Actions matrix: Python 3.10–3.13 verified in CI
+- no-Pingouin CI verification (Pingouin remains a development-only oracle)
+
+The compatibility fix is a patch on top of v0.2.0 and was **not** part of
+the `v0.2.0` tag.
 
 ## 0.2.0 — Release
 
