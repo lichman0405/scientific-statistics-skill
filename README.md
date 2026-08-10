@@ -164,7 +164,7 @@ The Agent is responsible for scientific structure interpretation and method sele
 
 - v0.2.0 release validation: **500 tests**; the full suite passed twice with 0 failures
 - Release-validated on **Python 3.13.9**; package declares `>=3.10`
-- Python 3.10–3.12 are not yet verified by GitHub CI (results pending; not claimed as tested until the Actions matrix has run)
+- CI-verified on **Python 3.10, 3.11, 3.12, and 3.13** (GitHub Actions matrix; Python 3.10 runs on SciPy 1.15.x — the declared dependency floor)
 - Mauchly: **independently golden validated** (pingouin 0.6.1)
 - Greenhouse–Geisser: **independently golden validated** (pingouin 0.6.1)
 - Huynh–Feldt: **experimental / non-primary** (property-tested only)
