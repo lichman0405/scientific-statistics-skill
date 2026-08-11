@@ -186,7 +186,7 @@ The normal test suite does not require Pingouin (development-oracle only). See [
 
 ## Version
 
-Latest release: **v0.2.1**.
+Latest release: **v0.2.2**.
 
 The `main` branch may contain post-release documentation, CI, and
 maintenance changes beyond the latest tagged release. Development
